@@ -92,6 +92,8 @@ export interface MonitorState {
   hasVideo: boolean;
   /** This session has been live at least once, so a drop is a reconnect rather than a first connection. */
   everLive: boolean;
+  /** The link is being rebuilt on purpose (the camera asked for another codec), not because it failed. */
+  switchingCodec: boolean;
   iceState: RTCIceConnectionState;
   channelOpen: boolean;
   reconnectAttempt: number;
@@ -199,6 +201,7 @@ export class MonitorSession {
       stream: null,
       hasVideo: false,
       everLive: false,
+      switchingCodec: false,
       iceState: 'new',
       channelOpen: false,
       reconnectAttempt: 0,
@@ -349,6 +352,7 @@ export class MonitorSession {
       stream: null,
       hasVideo: false,
       everLive: false,
+      switchingCodec: false,
       iceState: 'new',
       channelOpen: false,
       reconnectAttempt: 0,
@@ -566,7 +570,7 @@ export class MonitorSession {
     const codecs = Array.isArray(body?.codecs) ? body.codecs.filter((c) => KNOWN_FAMILIES.includes(c)) : [];
     this.cameraCodecs = codecs;
     log.info(`camera ready (${body?.reason ?? '?'}), codecs ${codecs.join(' > ') || 'unspecified'}`);
-    this.store.set({ resuming: false });
+    this.store.set({ resuming: false, switchingCodec: body?.reason === 'codec' && this.store.get().phase === 'live' });
     if (this.recoverTimer) clearTimeout(this.recoverTimer);
     this.recoverTimer = null;
     void this.queue.run(() => this.startGeneration());
@@ -837,7 +841,7 @@ export class MonitorSession {
       this.connectTimer = this.disconnectTimer = this.recoverTimer = null;
       if (this.store.get().phase !== 'live') log.info(`connected (${ice})`);
       this.lastFrameProgressAt = Date.now();
-      this.store.set({ phase: 'live', everLive: true, reconnectAttempt: 0, problem: null, resuming: false });
+      this.store.set({ phase: 'live', everLive: true, switchingCodec: false, reconnectAttempt: 0, problem: null, resuming: false });
       touchSession('monitor');
     } else if (ice === 'disconnected') {
       log.warn('link interrupted');

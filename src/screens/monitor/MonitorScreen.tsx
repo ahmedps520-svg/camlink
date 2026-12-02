@@ -222,7 +222,15 @@ function MonitorLink({ session, onRestart, onWiredInput }: { session: MonitorSes
       {tools.histogram && state.hasVideo && <HistogramPanel getVideo={getVideo} raised={chrome.visible} />}
 
       {/* Centre-screen state. Only shown when there is something the operator must know. */}
-      {!live && (
+      {!live && state.switchingCodec && state.reconnectAttempt === 0 && (
+        <CenterCard tone="warn" title="Changing codec" testId="overlay-codec">
+          <div className="flex items-center gap-3">
+            <Spinner />
+            <span className="readout text-[12px] text-fg-2">Renegotiating the link with the camera</span>
+          </div>
+        </CenterCard>
+      )}
+      {!live && !(state.switchingCodec && state.reconnectAttempt === 0) && (
         <CenterCard tone="warn" title="Signal lost" testId="overlay-reconnecting">
           <div className="flex items-center gap-3">
             <Spinner />

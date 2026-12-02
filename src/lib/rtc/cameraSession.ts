@@ -613,6 +613,8 @@ export class CameraSession {
       this.lastEncodeProgressAt = Date.now();
       this.appliedCodecFamily = null;
       this.store.set({
+        // A fresh connection replaces a live one (codec change, or the monitor rebuilt it): not live until it connects.
+        phase: this.store.get().phase === 'live' ? 'reconnecting' : this.store.get().phase,
         iceState: 'new',
         channelOpen: false,
         stats: null,
