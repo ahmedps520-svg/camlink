@@ -139,7 +139,9 @@ export class MqttTransport implements RelayTransport {
     ws.onopen = () => {
       if (ws !== this.ws) return;
       // Client ids must be unique per connection on a shared broker.
-      this.rawSend(encodeConnect(`cl-${toHex(randomBytes(8))}`, KEEP_ALIVE_SECONDS));
+      const credentials =
+        this.spec.username !== undefined ? { username: this.spec.username, password: this.spec.password } : undefined;
+      this.rawSend(encodeConnect(`cl-${toHex(randomBytes(8))}`, KEEP_ALIVE_SECONDS, credentials));
     };
     ws.onmessage = (ev: MessageEvent) => {
       if (ws !== this.ws || !(ev.data instanceof ArrayBuffer)) return;

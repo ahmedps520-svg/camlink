@@ -265,3 +265,43 @@
     animation: none;
   }
 }
+
+/* Range input styled as a thin fader. `--pct` is set inline to paint the filled part. */
+.camlink-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  --pct: 0%;
+}
+.camlink-range:disabled {
+  opacity: 0.4;
+}
+.camlink-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(to right, var(--color-fg) var(--pct), var(--color-ink-5) var(--pct));
+}
+.camlink-range::-moz-range-track {
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(to right, var(--color-fg) var(--pct), var(--color-ink-5) var(--pct));
+}
+.camlink-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--color-fg);
+  border: 2px solid var(--color-ink-0);
+}
+.camlink-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-fg);
+  border: 2px solid var(--color-ink-0);
+}

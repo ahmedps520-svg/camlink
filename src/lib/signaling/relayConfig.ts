@@ -13,20 +13,28 @@ export type RelayKind = 'mqtt' | 'room';
 
 export interface RelaySpec {
   kind: RelayKind;
-  /** ws:// or wss:// URL. */
+  /** ws:// or wss:// URL, without credentials. */
   url: string;
+  /** MQTT user name / password, written as `wss://user:pass@host` in the config. */
+  username?: string;
+  password?: string;
 }
 
 /**
- * Free public brokers used when nothing else is configured. They are shared,
- * best-effort infrastructure with no SLA, which is why three independent
- * operators are used in parallel and every payload is end-to-end encrypted.
- * For dependable production use, host your own relay (see docs/SIGNALING.md).
+ * Free public MQTT brokers used when nothing else is configured.
+ *
+ * Their operators publish them for testing, with no availability promise and
+ * no privacy (anyone can subscribe to any topic). CAMLINK therefore uses four
+ * independent operators in parallel and encrypts every payload end to end;
+ * the brokers only ever see random-looking bytes on random-looking topics.
+ * One of them listens on port 443, which gets through networks that block
+ * unusual ports. For dependable use, host your own relay: see docs/SIGNALING.md.
  */
 export const BUILT_IN_RELAYS = [
   'mqtt:wss://broker.emqx.io:8084/mqtt',
   'mqtt:wss://broker.hivemq.com:8884/mqtt',
-  'mqtt:wss://test.mosquitto.org:8081/mqtt',
+  'mqtt:wss://test.mosquitto.org:8081/',
+  'mqtt:wss://public:public@public.cloud.shiftr.io/',
 ].join(',');
 
 export function parseRelayConfig(config: string): RelaySpec[] {
@@ -45,17 +53,35 @@ export function parseRelayConfig(config: string): RelaySpec[] {
       throw new Error(`Invalid relay URL "${match[2]}"`);
     }
     if (url.protocol !== 'wss:' && url.protocol !== 'ws:') throw new Error(`Relay URL must use wss:// (${entry})`);
-    const normalised = url.toString().replace(/\/$/, kind === 'room' ? '' : '/');
+    // Browsers refuse credentials inside a WebSocket URL; MQTT carries them in its CONNECT packet instead.
+    const username = url.username ? decodeURIComponent(url.username) : undefined;
+    const password = url.password ? decodeURIComponent(url.password) : undefined;
+    url.username = '';
+    url.password = '';
+    const normalised = kind === 'room' ? url.toString().replace(/\/$/, '') : url.toString();
     const id = `${kind}:${normalised}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    specs.push({ kind, url: normalised });
+    const spec: RelaySpec = { kind, url: normalised };
+    if (kind === 'mqtt' && username !== undefined) {
+      spec.username = username;
+      if (password !== undefined) spec.password = password;
+    }
+    specs.push(spec);
   }
   return specs;
 }
 
 export function formatRelayConfig(specs: RelaySpec[]): string {
-  return specs.map((s) => `${s.kind === 'mqtt' ? 'mqtt' : 'relay'}:${s.url}`).join(',');
+  return specs
+    .map((s) => {
+      const url = new URL(s.url);
+      if (s.username !== undefined) url.username = s.username;
+      if (s.password !== undefined) url.password = s.password;
+      const text = s.kind === 'room' ? url.toString().replace(/\/$/, '') : url.toString();
+      return `${s.kind === 'mqtt' ? 'mqtt' : 'relay'}:${text}`;
+    })
+    .join(',');
 }
 
 export function relayLabel(spec: RelaySpec): string {

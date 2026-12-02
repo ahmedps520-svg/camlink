@@ -111,6 +111,8 @@ export interface PathInfo {
   relayProtocol: string | null;
   localAddress: string | null;
   remoteAddress: string | null;
+  localPort?: number | null;
+  remotePort?: number | null;
 }
 
 /** What the camera is doing right now. Sent once per second. */
@@ -180,6 +182,8 @@ export interface CameraCapsMessage {
   frameRates: number[];
   requested: (FrameSize & { fps: number }) | null;
   controls: RemoteControlDescriptor[];
+  /** Controls this camera/browser does not expose, by display name. */
+  unavailable: string[];
   codecs: CodecFamily[];
   codec: CodecFamily | 'auto';
   bitrateMode: string;

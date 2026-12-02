@@ -85,6 +85,8 @@ export function resolutionName(width: number, height: number): string {
   if (long === 3840 && short === 2160) return '4K';
   if (long === 2560 && short === 1440) return '1440p';
   if (long === 1920 && short === 1080) return '1080p';
+  if (long === 1440 && short === 1080) return '1080p 4:3';
+  if (long === 4032 && short === 3024) return '12MP';
   if (long === 1280 && short === 720) return '720p';
   if (long === 960 && short === 540) return '540p';
   if (long === 640 && short === 480) return '480p';

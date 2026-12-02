@@ -170,6 +170,16 @@ describe('mqtt codec', () => {
     expect((pkt[10]! << 8) | pkt[11]!).toBe(45);
   });
 
+  it('adds user name and password to CONNECT when the broker needs them', () => {
+    const pkt = encodeConnect('cl-test', 45, { username: 'public', password: 'secret' });
+    expect(pkt[9]).toBe(0x02 | 0x80 | 0x40);
+    const text = new TextDecoder().decode(pkt);
+    expect(text).toContain('cl-test');
+    expect(text.indexOf('public')).toBeGreaterThan(text.indexOf('cl-test'));
+    expect(text.indexOf('secret')).toBeGreaterThan(text.indexOf('public'));
+    expect(pkt[1]).toBe(pkt.length - 2);
+  });
+
   it('encodes SUBSCRIBE with the reserved flag bits', () => {
     const pkt = encodeSubscribe(7, 'camlink/1/abc');
     expect(pkt[0]).toBe(0x82);
@@ -216,8 +226,17 @@ describe('mqtt codec', () => {
 describe('relay config', () => {
   it('parses the built-in list', () => {
     const specs = parseRelayConfig(BUILT_IN_RELAYS);
-    expect(specs.length).toBeGreaterThanOrEqual(2);
+    expect(specs.length).toBeGreaterThanOrEqual(3);
     expect(specs.every((s) => s.kind === 'mqtt' && s.url.startsWith('wss://'))).toBe(true);
+    // Independent operators, and at least one on port 443 for networks that block unusual ports.
+    expect(new Set(specs.map((s) => new URL(s.url).hostname)).size).toBe(specs.length);
+    expect(specs.some((s) => new URL(s.url).port === '')).toBe(true);
+  });
+
+  it('moves MQTT credentials out of the URL, because browsers reject them in WebSocket URLs', () => {
+    const [spec] = parseRelayConfig('mqtt:wss://public:public@public.cloud.shiftr.io');
+    expect(spec).toEqual({ kind: 'mqtt', url: 'wss://public.cloud.shiftr.io/', username: 'public', password: 'public' });
+    expect(parseRelayConfig(formatRelayConfig([spec!]))).toEqual([spec]);
   });
 
   it('parses mixed lists, de-duplicates and round-trips', () => {

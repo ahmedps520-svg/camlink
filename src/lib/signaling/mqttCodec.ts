@@ -48,17 +48,32 @@ function packet(type: number, flags: number, body: Uint8Array<ArrayBuffer>): Uin
   return concatBytes(new Uint8Array([(type << 4) | (flags & 0x0f)]), encodeRemainingLength(body.length), body);
 }
 
-export function encodeConnect(clientId: string, keepAliveSeconds: number): Uint8Array<ArrayBuffer> {
+export interface MqttCredentials {
+  username: string;
+  password?: string;
+}
+
+export function encodeConnect(
+  clientId: string,
+  keepAliveSeconds: number,
+  credentials?: MqttCredentials,
+): Uint8Array<ArrayBuffer> {
+  let flags = 0x02; // clean session, no will
+  if (credentials) flags |= 0x80;
+  if (credentials?.password !== undefined) flags |= 0x40;
   const variableHeader = concatBytes(
     mqttString('MQTT'),
     new Uint8Array([
       4, // protocol level 4 = MQTT 3.1.1
-      0x02, // clean session, no will, no credentials
+      flags,
       (keepAliveSeconds >> 8) & 0xff,
       keepAliveSeconds & 0xff,
     ]),
   );
-  return packet(PacketType.CONNECT, 0, concatBytes(variableHeader, mqttString(clientId)));
+  const payload = [mqttString(clientId)];
+  if (credentials) payload.push(mqttString(credentials.username));
+  if (credentials?.password !== undefined) payload.push(mqttString(credentials.password));
+  return packet(PacketType.CONNECT, 0, concatBytes(variableHeader, ...payload));
 }
 
 export function encodeSubscribe(packetId: number, topic: string): Uint8Array<ArrayBuffer> {
