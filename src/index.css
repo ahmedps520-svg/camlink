@@ -1,0 +1,267 @@
+@import 'tailwindcss';
+
+/*
+ * CAMLINK visual language: professional camera equipment.
+ * Black and charcoal surfaces, hairline borders, small technical type.
+ * Colour is reserved for state: green = good, amber = attention, red = fault / record.
+ */
+@theme {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI', Roboto, Arial,
+    sans-serif;
+  --font-mono:
+    ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'Roboto Mono', Consolas, 'Liberation Mono',
+    monospace;
+
+  --color-ink-0: #000000;
+  --color-ink-1: #08080a;
+  --color-ink-2: #0f0f12;
+  --color-ink-3: #16161a;
+  --color-ink-4: #1e1e23;
+  --color-ink-5: #2a2a31;
+
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-2: rgb(255 255 255 / 0.14);
+  --color-line-3: rgb(255 255 255 / 0.24);
+
+  --color-fg: #ededf0;
+  --color-fg-2: #a3a3ab;
+  --color-fg-3: #6c6c75;
+  --color-fg-4: #45454d;
+
+  --color-ok: #3ddc84;
+  --color-warn: #f2b33d;
+  --color-bad: #ff5247;
+  --color-rec: #ff3b30;
+  --color-info: #6fb6ff;
+
+  --text-2xs: 0.625rem;
+  --text-2xs--line-height: 0.875rem;
+  --text-3xs: 0.5625rem;
+  --text-3xs--line-height: 0.75rem;
+
+  --tracking-label: 0.14em;
+
+  --radius-panel: 10px;
+  --radius-ctl: 7px;
+
+  --ease-out-quiet: cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --sat: env(safe-area-inset-top, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+  }
+
+  html {
+    background: #000;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: #000;
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    /* The app is a tool, not a document: no rubber-banding, no text selection,
+       no long-press callouts, no double-tap zoom. */
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  /* Fill the whole physical screen, including under the status bar and home indicator. */
+  #root {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  :focus-visible {
+    outline: 1px solid var(--color-line-3);
+    outline-offset: 2px;
+  }
+
+  video {
+    display: block;
+    background: #000;
+  }
+
+  /* Hide the native media controls iOS likes to paint over inline video. */
+  video::-webkit-media-controls,
+  video::-webkit-media-controls-start-playback-button,
+  video::-webkit-media-controls-panel {
+    display: none !important;
+    -webkit-appearance: none;
+  }
+
+  ::selection {
+    background: rgb(255 255 255 / 0.2);
+  }
+}
+
+@layer components {
+  /* Small upper-case technical label, e.g. "RES", "FPS". */
+  .label {
+    font-family: var(--font-mono);
+    font-size: var(--text-3xs);
+    line-height: var(--text-3xs--line-height);
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
+    color: var(--color-fg-3);
+  }
+
+  /* Numeric readout. Tabular figures stop values from jittering sideways. */
+  .readout {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1, 'zero' 0;
+    letter-spacing: 0.01em;
+  }
+
+  .hairline {
+    border: 1px solid var(--color-line);
+  }
+
+  .panel {
+    background: rgb(15 15 18 / 0.92);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-panel);
+  }
+
+  /* Translucent glass used for anything drawn on top of live video. */
+  .glass {
+    background: rgb(8 8 10 / 0.72);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2);
+    backdrop-filter: blur(14px) saturate(1.2);
+    border: 1px solid var(--color-line);
+  }
+
+  .scroll-y {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-5) transparent;
+    touch-action: pan-y;
+  }
+
+  .selectable {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}
+
+@layer utilities {
+  .pt-safe {
+    padding-top: var(--sat);
+  }
+  .pb-safe {
+    padding-bottom: var(--sab);
+  }
+  .pl-safe {
+    padding-left: var(--sal);
+  }
+  .pr-safe {
+    padding-right: var(--sar);
+  }
+  .px-safe {
+    padding-left: var(--sal);
+    padding-right: var(--sar);
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  .no-touch {
+    touch-action: none;
+  }
+}
+
+/* The only animations in the app: a slow tally blink and a quiet fade. */
+@keyframes tally {
+  0%,
+  55% {
+    opacity: 1;
+  }
+  56%,
+  100% {
+    opacity: 0.28;
+  }
+}
+.animate-tally {
+  animation: tally 1.6s steps(1, end) infinite;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-fade-in {
+  animation: fade-in 160ms var(--ease-out-quiet) both;
+}
+
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(400%);
+  }
+}
+.animate-sweep {
+  animation: sweep 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tally,
+  .animate-fade-in,
+  .animate-sweep {
+    animation: none;
+  }
+}
