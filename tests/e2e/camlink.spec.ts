@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -789,4 +790,57 @@ test('camera problems are explained: permission refused, and no camera at all', 
   await none.goto(`${site.url}#/camera`);
   await none.getByTestId('enable-camera').click();
   await expect(none.getByTestId('camera-error')).toContainText('No camera found');
+});
+
+test('with a TURN server and "relay only", the video is relayed and labelled as such', async () => {
+  // A real TURN server (RFC 5766) on this machine, with long-term credentials.
+  const Turn = createRequire(import.meta.url)('node-turn') as new (options: Record<string, unknown>) => { start(): void; stop(): void };
+  const turnPort = 23000 + Math.floor(Math.random() * 20000);
+  const turn = new Turn({
+    listeningPort: turnPort,
+    listeningIps: ['127.0.0.1'],
+    relayIps: ['127.0.0.1'],
+    authMech: 'long-term',
+    credentials: { camlink: 'relay-secret' },
+    debugLevel: 'OFF',
+  });
+  turn.start();
+  try {
+    const monitorBrowser = await launch();
+    const cameraBrowser = await launch();
+    const monitor = await openMonitor(monitorBrowser);
+    await pairingUrl(monitor.page);
+    await expect(monitor.page.getByTestId('pairing-panel')).toContainText('STUN, no relay fallback');
+
+    // Configure TURN the way a user would, on the monitor only.
+    const page = monitor.page;
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByLabel('TURN server URLs').fill(`turn:127.0.0.1:${turnPort}?transport=udp`);
+    await page.getByLabel('TURN username').fill('camlink');
+    await page.getByLabel('TURN credential').fill('relay-secret');
+    await page.getByRole('switch', { name: 'Relay only' }).click();
+    await page.getByRole('button', { name: 'Save and restart pairing' }).click();
+    await expect(page.getByTestId('pairing-panel')).toContainText('TURN relay only');
+    const url = await pairingUrl(page);
+
+    // The camera was told nothing about TURN: the details reach it inside the encrypted handshake.
+    const camera = await openCamera(cameraBrowser, url);
+    await enableCamera(camera.page);
+    await expectLive(page);
+
+    await wake(page);
+    await expect(page.getByTestId('hud-link')).toContainText('RELAY');
+    await page.getByTestId('tool-info').click();
+    await expect(page.getByTestId('diagnostics-sheet')).toContainText('Relayed · TURN');
+    await expect(page.getByTestId('diagnostics-sheet')).toContainText('relay ↔ relay');
+    await expect(page.getByTestId('diagnostics-sheet')).toContainText('configured (settings) · relay only');
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // Pictures really flow through the relay.
+    const t0 = (await videoState(page)).time;
+    await page.waitForTimeout(1500);
+    expect((await videoState(page)).time).toBeGreaterThan(t0);
+  } finally {
+    turn.stop();
+  }
 });
