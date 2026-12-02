@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createSocket } from 'node:dgram';
 import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -478,16 +479,25 @@ test('wired input shows a local capture device with the monitoring tools', async
 
 // ---------- network fault injection ----------
 
-type Firewall = { block(): void; unblock(): void };
+interface Firewall {
+  /** Applies the rules. Returns false if any could not be installed. */
+  block(): boolean;
+  unblock(): void;
+}
 
 /**
  * Cuts every network path between the two browsers, the way a Wi-Fi dropout
- * does: all UDP and TCP between this machine's own addresses is dropped, except
- * the two service ports (the site and the signaling relay), which must keep
- * working because signaling normally rides a different path than media.
- * TCP has to be cut as well: WebRTC quietly moves to a TCP candidate when UDP
- * alone disappears, and then there is no outage to recover from.
- * Returns null where the firewall cannot be controlled, and the test is skipped.
+ * does, while leaving signaling alone (it normally rides a different path).
+ *
+ *  - All outgoing UDP is dropped, whatever the destination. Dropping only UDP
+ *    between local addresses is not enough on a machine with internet access:
+ *    the browsers also hold a path through their public address, and WebRTC
+ *    moves to it without missing a frame.
+ *  - TCP between this machine's own addresses is dropped too, because WebRTC
+ *    falls back to TCP candidates when UDP disappears. The site and relay
+ *    ports are exempt.
+ *
+ * Returns null where the firewall cannot be controlled at all.
  */
 function linkFirewall(keepTcpPorts: number[]): Firewall | null {
   // Root can call the firewall directly; CI runners get there through passwordless sudo.
@@ -506,31 +516,33 @@ function linkFirewall(keepTcpPorts: number[]): Firewall | null {
     for (const info of list ?? []) (info.family === 'IPv4' ? v4 : v6).push(info.address.split('%')[0]!);
   }
   const tag = ['-m', 'comment', '--comment', 'camlink-e2e'];
-  const rulesFor = (tool: string, addresses: string[]): Array<[string, string[]]> => [
-    ...addresses.flatMap((address): Array<[string, string[]]> => [
-      [tool, ['OUTPUT', '-p', 'udp', '-d', address, ...tag, '-j', 'DROP']],
-      [tool, ['OUTPUT', '-p', 'tcp', '-d', address, ...tag, '-j', 'DROP']],
-    ]),
+  type Rule = { tool: string; args: string[]; required: boolean };
+  const rulesFor = (tool: string, addresses: string[], required: boolean): Rule[] => [
+    { tool, args: ['OUTPUT', '-p', 'udp', ...tag, '-j', 'DROP'], required },
+    ...addresses.map((address) => ({ tool, args: ['OUTPUT', '-p', 'tcp', '-d', address, ...tag, '-j', 'DROP'], required })),
     // Inserted last, so it sits on top of the chain: traffic to or from the service ports passes.
-    [tool, ['OUTPUT', '-p', 'tcp', '-m', 'multiport', '--ports', keepTcpPorts.join(','), ...tag, '-j', 'ACCEPT']],
+    { tool, args: ['OUTPUT', '-p', 'tcp', '-m', 'multiport', '--ports', keepTcpPorts.join(','), ...tag, '-j', 'ACCEPT'], required },
   ];
-  const rules = [...rulesFor('iptables', v4), ...rulesFor('ip6tables', v6)];
-  const applied: Array<[string, string[]]> = [];
+  // IPv6 filtering is optional equipment; IPv4 is what the test depends on.
+  const rules = [...rulesFor('iptables', v4, true), ...rulesFor('ip6tables', v6, false)];
+  const applied: Rule[] = [];
   return {
     block() {
-      for (const [tool, rule] of rules) {
+      let ok = true;
+      for (const rule of rules) {
         try {
-          run(tool, ['-I', ...rule]);
-          applied.push([tool, rule]);
+          run(rule.tool, ['-I', ...rule.args]);
+          applied.push(rule);
         } catch {
-          /* ip6tables may be unavailable; the IPv4 rules are the ones that matter */
+          if (rule.required) ok = false;
         }
       }
+      return ok;
     },
     unblock() {
-      for (const [tool, rule] of applied.splice(0).reverse()) {
+      for (const rule of applied.splice(0).toReversed()) {
         try {
-          run(tool, ['-D', ...rule]);
+          run(rule.tool, ['-D', ...rule.args]);
         } catch {
           /* already removed */
         }
@@ -539,9 +551,52 @@ function linkFirewall(keepTcpPorts: number[]): Firewall | null {
   };
 }
 
+/** True if a UDP datagram sent to this machine's own address still arrives. */
+function udpStillFlows(address: string, family: 'udp4' | 'udp6'): Promise<boolean> {
+  return new Promise((resolve) => {
+    const receiver = createSocket(family);
+    const sender = createSocket(family);
+    const finish = (flows: boolean) => {
+      clearTimeout(timer);
+      receiver.close();
+      sender.close();
+      resolve(flows);
+    };
+    const timer = setTimeout(() => finish(false), 500);
+    receiver.on('error', () => finish(false));
+    sender.on('error', () => finish(false));
+    receiver.on('message', () => finish(true));
+    receiver.bind(0, address, () => {
+      sender.send(Buffer.from('probe'), receiver.address().port, address, (err) => {
+        if (err) finish(false);
+      });
+    });
+  });
+}
+
+/**
+ * Proves the outage can actually be produced on this machine before relying on
+ * it. A fault that is not injected would make the test pass or fail for the
+ * wrong reason.
+ */
+async function firewallIsEffective(firewall: Firewall): Promise<boolean> {
+  if (!(await udpStillFlows('127.0.0.1', 'udp4'))) return false; // the probe itself does not work here
+  const installed = firewall.block();
+  try {
+    if (!installed) return false;
+    if (await udpStillFlows('127.0.0.1', 'udp4')) return false;
+    const hasV6 = Object.values(networkInterfaces()).some((list) => list?.some((info) => info.address === '::1'));
+    if (hasV6 && (await udpStillFlows('::1', 'udp6'))) return false;
+    return true;
+  } finally {
+    firewall.unblock();
+  }
+}
+
 test('a network dropout is detected, reported, and healed without re-pairing', async () => {
   const firewall = linkFirewall([Number(new URL(site.url).port), Number(new URL(relay.url).port)]);
   test.skip(firewall === null, 'needs permission to add firewall rules');
+  test.skip(!(await firewallIsEffective(firewall!)), 'firewall rules do not cut local traffic on this machine');
 
   const monitorBrowser = await launch();
   const cameraBrowser = await launch();
@@ -552,7 +607,7 @@ test('a network dropout is detected, reported, and healed without re-pairing', a
   await expectLive(monitor.page);
   const live = monitor.page.getByTestId('monitor-live');
 
-  firewall!.block();
+  expect(firewall!.block()).toBe(true);
   try {
     // The monitor notices on its own and says so, instead of showing a frozen picture as if it were live.
     await expect(live).toHaveAttribute('data-phase', 'reconnecting', { timeout: 30_000 });
