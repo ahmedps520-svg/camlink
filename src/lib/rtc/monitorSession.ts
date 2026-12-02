@@ -15,7 +15,7 @@ import { RelayPool, type RelayStatus } from '../signaling/relayPool';
 import { SecureChannel, type IncomingMessage } from '../signaling/secureChannel';
 import { fromBase64Url, randomBytes, toBase64Url } from '../util/bytes';
 import { createLogger } from '../util/log';
-import { errorMessage, SerialQueue } from '../util/misc';
+import { errorMessage, SerialQueue, sleep } from '../util/misc';
 import { Store } from '../util/store';
 import { orderReceiveCodecs, receiveCodecFamilies } from './codecs';
 import { resolveIceSetup, type IceSetup } from './iceConfig';
@@ -90,6 +90,8 @@ export interface MonitorState {
   stream: MediaStream | null;
   /** A frame of the current connection has reached the screen. */
   hasVideo: boolean;
+  /** This session has been live at least once, so a drop is a reconnect rather than a first connection. */
+  everLive: boolean;
   iceState: RTCIceConnectionState;
   channelOpen: boolean;
   reconnectAttempt: number;
@@ -196,6 +198,7 @@ export class MonitorSession {
       camera: null,
       stream: null,
       hasVideo: false,
+      everLive: false,
       iceState: 'new',
       channelOpen: false,
       reconnectAttempt: 0,
@@ -268,10 +271,11 @@ export class MonitorSession {
     this.commands.clear();
   }
 
-  /** Ends the current session (if any) and shows a fresh pairing code. */
+  /** Ends the current session (if any) and shows a fresh pairing code. Codes issued earlier stop working at once. */
   async disconnect(notice?: string): Promise<void> {
     if (this.disposed) return;
-    this.sayBye('user');
+    await this.farewell('user');
+    if (this.disposed) return;
     await this.beginPairing(notice);
   }
 
@@ -282,9 +286,8 @@ export class MonitorSession {
 
   /** Tells the camera to end the session, then releases everything (used when leaving the monitor screen). */
   leave(): void {
-    this.sayBye('user');
     clearSession('monitor');
-    this.dispose();
+    void this.farewell('user').finally(() => this.dispose());
   }
 
   // ---------- public controls ----------
@@ -330,6 +333,10 @@ export class MonitorSession {
   private async beginPairing(notice?: string): Promise<void> {
     this.clearTimers();
     this.closePeer();
+    // Starting over invalidates every code handed out so far. Only the routine
+    // refresh in tick() lets the previous code linger for a few seconds.
+    this.closeOffers();
+    this.store.set({ pairing: null });
     this.channel?.close();
     this.channel = null;
     this.session = null;
@@ -341,6 +348,7 @@ export class MonitorSession {
       camera: null,
       stream: null,
       hasVideo: false,
+      everLive: false,
       iceState: 'new',
       channelOpen: false,
       reconnectAttempt: 0,
@@ -579,6 +587,14 @@ export class MonitorSession {
   private sayBye(reason: ByeReason): void {
     sendControl(this.dc, { t: 'bye', reason });
     void this.channel?.post('bye', { reason });
+  }
+
+  /** Says goodbye on both paths and gives the messages a moment to leave before anything is closed. */
+  private async farewell(reason: ByeReason): Promise<void> {
+    if (!this.session) return;
+    sendControl(this.dc, { t: 'bye', reason });
+    await Promise.race([this.channel?.post('bye', { reason }) ?? Promise.resolve(), sleep(400)]);
+    await sleep(120);
   }
 
   // ---------- peer connection ----------
@@ -821,7 +837,7 @@ export class MonitorSession {
       this.connectTimer = this.disconnectTimer = this.recoverTimer = null;
       if (this.store.get().phase !== 'live') log.info(`connected (${ice})`);
       this.lastFrameProgressAt = Date.now();
-      this.store.set({ phase: 'live', reconnectAttempt: 0, problem: null, resuming: false });
+      this.store.set({ phase: 'live', everLive: true, reconnectAttempt: 0, problem: null, resuming: false });
       touchSession('monitor');
     } else if (ice === 'disconnected') {
       log.warn('link interrupted');

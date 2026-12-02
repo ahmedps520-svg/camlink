@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useLatest } from '../../app/hooks';
 import type { CameraController } from '../../lib/camera/controller';
 import { QrScanLoop } from '../../lib/camera/qrScan';
 import type { CameraLinkState } from '../../lib/rtc/cameraSession';
@@ -31,8 +32,7 @@ export function Scanner({ camera, link, onCode, onDismissFailure, onGuide, onExi
   const [foreign, setForeign] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasted, setPasted] = useState('');
-  const onCodeRef = useRef(onCode);
-  onCodeRef.current = onCode;
+  const onCodeRef = useLatest(onCode);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -73,7 +73,7 @@ export function Scanner({ camera, link, onCode, onDismissFailure, onGuide, onExi
       loop.stop();
       loopRef.current = null;
     };
-  }, []);
+  }, [onCodeRef]);
 
   const torch = cam.controls.find((c) => c.key === 'torch');
   const joining = link.phase === 'joining';

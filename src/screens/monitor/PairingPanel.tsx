@@ -9,6 +9,8 @@ import { QrCode } from '../../ui/QrCode';
 
 interface Props {
   state: MonitorState;
+  /** Whether the browser granted the screen wake lock. */
+  awake: boolean;
   onNewCode: () => void;
   onGuide: () => void;
   onSettings: () => void;
@@ -17,28 +19,29 @@ interface Props {
   onExit: () => void;
 }
 
+function computeQrSize(): number {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const landscape = w > h && w >= 720;
+  const budget = landscape ? Math.min(h - 220, w * 0.38) : Math.min(w - 64, h * 0.42);
+  return Math.round(Math.max(200, Math.min(380, budget)));
+}
+
 function useQrSize(): number {
-  const compute = () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const landscape = w > h && w >= 720;
-    const budget = landscape ? Math.min(h - 220, w * 0.38) : Math.min(w - 64, h * 0.42);
-    return Math.round(Math.max(200, Math.min(380, budget)));
-  };
-  const [size, setSize] = useState(compute);
+  const [size, setSize] = useState(computeQrSize);
   useEffect(() => {
-    const onResize = () => setSize(compute());
+    const onResize = () => setSize(computeQrSize());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
   return size;
 }
 
-export function PairingPanel({ state, onNewCode, onGuide, onSettings, onDiagnostics, onWiredInput, onExit }: Props) {
+export function PairingPanel({ state, awake, onNewCode, onGuide, onSettings, onDiagnostics, onWiredInput, onExit }: Props) {
   const now = useNow(1000);
   const qrSize = useQrSize();
   const [copied, setCopied] = useState(false);
-  const [offlineSince, setOfflineSince] = useState<number | null>(null);
+  const [relaysDownLong, setRelaysDownLong] = useState(false);
 
   const pairing = state.pairing;
   const remaining = pairing ? Math.max(0, (pairing.expiresAt - now) / 1000) : 0;
@@ -46,11 +49,13 @@ export function PairingPanel({ state, onNewCode, onGuide, onSettings, onDiagnost
   const relayCount = state.relays.length;
   const relaysDown = relayCount > 0 && state.relaysOpen === 0;
 
+  // Relays take a moment to connect; only call it a problem once it has lasted.
   useEffect(() => {
-    if (relaysDown) setOfflineSince((prev) => prev ?? Date.now());
-    else setOfflineSince(null);
+    if (!relaysDown) return;
+    const id = setTimeout(() => setRelaysDownLong(true), 5000);
+    return () => clearTimeout(id);
   }, [relaysDown]);
-  const showOffline = offlineSince !== null && now - offlineSince > 5000;
+  const showOffline = relaysDown && relaysDownLong;
 
   const copy = async () => {
     if (!pairing) return;
@@ -171,9 +176,15 @@ export function PairingPanel({ state, onNewCode, onGuide, onSettings, onDiagnost
                       {state.ice?.relayOnly ? 'TURN relay only' : state.ice?.hasTurn ? 'STUN + TURN fallback' : 'STUN, no relay fallback'}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between px-3 py-2">
+                  <div className="flex items-center justify-between border-b border-line px-3 py-2">
                     <span className="label">Security</span>
                     <span className="readout text-[12px] text-fg">One-time code · end-to-end encrypted</span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2">
+                    <span className="label">Screen</span>
+                    <span className={`readout text-[12px] ${awake ? 'text-fg' : 'text-warn'}`}>
+                      {awake ? 'Kept awake' : 'May auto-lock · set Auto-Lock to Never'}
+                    </span>
                   </div>
                 </div>
 

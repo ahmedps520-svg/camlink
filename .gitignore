@@ -10,3 +10,4 @@ playwright-report
 .vite
 *.tsbuildinfo
 coverage
+server/relay-cloudflare/worker-configuration.d.ts

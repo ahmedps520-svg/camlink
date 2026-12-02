@@ -202,7 +202,7 @@ export const Viewer = forwardRef<ViewerHandle, ViewerProps>(function Viewer(
 
   // Re-clamp when the layout changes (rotation, resize, fit mode).
   useEffect(() => {
-    applyView(view.current);
+    if (stage) applyView(view.current);
   }, [stage, applyView]);
 
   const play = useCallback(() => {

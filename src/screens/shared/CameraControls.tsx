@@ -25,9 +25,10 @@ function formatControlValue(control: RemoteControlDescriptor): string {
   return Number.isInteger(control.value) ? String(control.value) : control.value.toFixed(2);
 }
 
-function optionLabel(option: string): string {
+function optionLabel(key: string, option: string): string {
   if (option === 'continuous') return 'Auto';
-  if (option === 'manual') return 'Locked';
+  // Safari's white balance has no manual value to set: "manual" simply holds the current balance.
+  if (option === 'manual') return key === 'whiteBalanceMode' ? 'Locked' : 'Manual';
   if (option === 'single-shot') return 'Once';
   if (option === 'none') return 'Off';
   return option;
@@ -188,7 +189,7 @@ export function CameraControls({ caps, telemetry, onCommand, captureOnly }: Prop
                 ariaLabel={control.label}
                 size="sm"
                 value={typeof control.value === 'string' ? control.value : null}
-                options={control.options.map((o) => ({ value: o, label: optionLabel(o) }))}
+                options={control.options.map((o) => ({ value: o, label: optionLabel(control.key, o) }))}
                 onChange={(value) => run({ name: 'setControl', key: control.key, value })}
               />
             </Field>

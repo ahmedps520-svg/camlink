@@ -1,0 +1,476 @@
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import sharp from 'sharp';
+import { serveBuild, startRelay, type Relay, type StaticSite } from './support/servers';
+
+/**
+ * End-to-end tests of the real application.
+ *
+ * Nothing is mocked: the production build is served from a sub-path the way
+ * GitHub Pages serves it, signaling goes through the real relay server, and two
+ * separate Chromium processes negotiate a real WebRTC connection and exchange
+ * real encoded video. Chromium's fake capture device stands in for the camera.
+ */
+
+let site: StaticSite;
+let relay: Relay;
+const browsers: Browser[] = [];
+const workDir = mkdtempSync(join(tmpdir(), 'camlink-e2e-'));
+
+const WEBRTC_FLAGS = [
+  '--use-fake-ui-for-media-stream',
+  '--use-fake-device-for-media-stream',
+  // Both peers live on this machine; allow them to connect over loopback with plain addresses.
+  '--allow-loopback-in-peer-connection',
+  '--disable-features=WebRtcHideLocalIpsWithMdns',
+  '--autoplay-policy=no-user-gesture-required',
+];
+
+test.beforeAll(async () => {
+  [site, relay] = await Promise.all([serveBuild('/camlink/'), startRelay()]);
+});
+
+test.afterAll(async () => {
+  relay?.stop();
+  await site?.close();
+});
+
+test.afterEach(async () => {
+  for (const browser of browsers.splice(0)) await browser.close().catch(() => undefined);
+});
+
+async function launch(extraArgs: string[] = []): Promise<Browser> {
+  const browser = await chromium.launch({ args: [...WEBRTC_FLAGS, ...extraArgs] });
+  browsers.push(browser);
+  return browser;
+}
+
+function watch(page: Page, name: string, errors: string[]): void {
+  page.on('pageerror', (err) => errors.push(`${name}: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && !/wake lock|Wake Lock|favicon/i.test(msg.text())) errors.push(`${name}: ${msg.text()}`);
+  });
+}
+
+interface MonitorHandle {
+  context: BrowserContext;
+  page: Page;
+  errors: string[];
+}
+
+/** Opens the monitor and points it at the test relay through the Settings override (as a user would). */
+async function openMonitor(browser: Browser, viewport = { width: 1180, height: 820 }): Promise<MonitorHandle> {
+  const context = await browser.newContext({ viewport, acceptDownloads: true });
+  await context.addInitScript((config) => {
+    if (!localStorage.getItem('camlink.relays')) localStorage.setItem('camlink.relays', config);
+  }, `relay:${relay.url}`);
+  const page = await context.newPage();
+  const errors: string[] = [];
+  watch(page, 'monitor', errors);
+  await page.goto(`${site.url}#/monitor`);
+  return { context, page, errors };
+}
+
+async function pairingUrl(page: Page): Promise<string> {
+  const input = page.getByTestId('pairing-url');
+  await expect(input).toHaveValue(/#\/camera\?p=[A-Za-z0-9_-]{39,}/);
+  await expect(page.getByTestId('relay-status')).toContainText('1/1 relays online');
+  return input.inputValue();
+}
+
+interface CameraHandle {
+  context: BrowserContext;
+  page: Page;
+  errors: string[];
+}
+
+/** Opens a camera page. A modest stored format keeps software encoding fast enough for CI machines. */
+async function openCamera(browser: Browser, url: string, options: { mode?: { width: number; height: number; fps: number } | null } = {}): Promise<CameraHandle> {
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 } });
+  const mode = options.mode === undefined ? { width: 1280, height: 720, fps: 30 } : options.mode;
+  if (mode) {
+    await context.addInitScript((value) => {
+      if (!localStorage.getItem('camlink.camera.mode')) localStorage.setItem('camlink.camera.mode', value);
+    }, JSON.stringify(mode));
+  }
+  const page = await context.newPage();
+  const errors: string[] = [];
+  watch(page, 'camera', errors);
+  await page.goto(url);
+  return { context, page, errors };
+}
+
+async function enableCamera(page: Page): Promise<void> {
+  const button = page.getByTestId('enable-camera');
+  // The intro is skipped when the browser already holds camera permission.
+  if (await button.isVisible().catch(() => false)) await button.click();
+}
+
+async function expectLive(monitor: Page): Promise<void> {
+  await expect(monitor.getByTestId('monitor-live')).toHaveAttribute('data-has-video', 'true', { timeout: 60_000 });
+  await expect(monitor.getByTestId('monitor-live')).toHaveAttribute('data-phase', 'live');
+}
+
+/** Shows the auto-hiding controls again, the way a tap on the picture would. */
+async function wake(page: Page): Promise<void> {
+  const rail = page.getByTestId('tool-rail');
+  if ((await rail.getAttribute('aria-hidden')) === 'true') await page.getByTestId('viewer').click({ position: { x: 40, y: 200 } });
+  await expect(rail).toHaveAttribute('aria-hidden', 'false');
+}
+
+async function videoState(page: Page) {
+  return page.getByTestId('monitor-video').evaluate((el) => {
+    const video = el as HTMLVideoElement;
+    return { width: video.videoWidth, height: video.videoHeight, time: video.currentTime, paused: video.paused };
+  });
+}
+
+/** Counts pixels of a screenshot that satisfy a predicate. */
+async function countPixels(png: Buffer, predicate: (r: number, g: number, b: number) => boolean): Promise<number> {
+  const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let count = 0;
+  for (let i = 0; i < data.length; i += info.channels) if (predicate(data[i]!, data[i + 1]!, data[i + 2]!)) count++;
+  return count;
+}
+
+test('the app shell works from a GitHub Pages style sub-path and offline', async () => {
+  const browser = await launch();
+  const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+  const page = await context.newPage();
+  const failed: string[] = [];
+  page.on('requestfailed', (req) => failed.push(req.url()));
+  page.on('response', (res) => {
+    if (res.status() >= 400) failed.push(`${res.status()} ${res.url()}`);
+  });
+
+  await page.goto(site.url);
+  await expect(page.getByTestId('home')).toBeVisible();
+  await expect(page.getByTestId('role-monitor')).toBeVisible();
+  await expect(page.getByTestId('role-camera')).toBeVisible();
+
+  // Every asset, the manifest and the icons resolve relative to the sub-path.
+  const manifestHref = await page.locator('link[rel=manifest]').getAttribute('href');
+  const manifest = await page.evaluate(async (href) => (await fetch(href!)).json(), manifestHref);
+  expect(manifest.display).toBe('standalone');
+  expect(manifest.start_url).toBe('./');
+  for (const icon of manifest.icons as Array<{ src: string }>) {
+    const status = await page.evaluate(async (src) => (await fetch(src)).status, icon.src);
+    expect(status, `icon ${icon.src}`).toBe(200);
+  }
+  expect(await page.evaluate(async () => (await fetch('apple-touch-icon.png')).status)).toBe(200);
+  expect(failed).toEqual([]);
+
+  // The service worker takes control of the sub-path scope and serves the shell with the network gone.
+  const scope = await page.evaluate(async () => (await navigator.serviceWorker.ready).scope);
+  expect(scope).toBe(site.url);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByTestId('home')).toBeVisible();
+  await page.getByTestId('home-guide').click();
+  await expect(page.getByTestId('guide-sheet')).toContainText('Direct USB cable');
+  await context.setOffline(false);
+});
+
+test('the camera scans the QR code on the monitor and the live picture appears', async () => {
+  const monitorBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  await pairingUrl(monitor.page);
+
+  // Photograph the monitor's QR code and play that photo as the camera's video feed.
+  const qr = await monitor.page.getByRole('img', { name: 'Pairing QR code' }).screenshot();
+  const frame = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#7a7a7a' } })
+    .composite([{ input: await sharp(qr).resize(520, 520).toBuffer(), gravity: 'centre' }])
+    .jpeg({ quality: 92 })
+    .toBuffer();
+  const feed = join(workDir, 'qr-feed.mjpeg');
+  writeFileSync(feed, frame);
+
+  const cameraBrowser = await launch([`--use-file-for-fake-video-capture=${feed}`]);
+  const camera = await openCamera(cameraBrowser, `${site.url}#/camera`, { mode: null });
+  await expect(camera.page.getByTestId('camera-intro')).toBeVisible();
+  await enableCamera(camera.page);
+
+  // No link was pasted: the only way in is to decode the QR code from the video.
+  await expectLive(monitor.page);
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live');
+
+  const first = await videoState(monitor.page);
+  expect(first.width).toBeGreaterThan(0);
+  expect(first.paused).toBe(false);
+  await monitor.page.waitForTimeout(1500);
+  expect((await videoState(monitor.page)).time).toBeGreaterThan(first.time);
+
+  // The HUD reports what is actually being decoded.
+  await wake(monitor.page);
+  await expect(monitor.page.getByTestId('hud-status')).toHaveText('LIVE');
+  await expect(monitor.page.getByTestId('hud-res')).toContainText(`${first.width}×${first.height}`);
+  await expect(monitor.page.getByTestId('hud-rate')).toContainText(/\d+(\.\d+)? (kb|Mb)\/s/);
+  await expect.poll(async () => Number((await monitor.page.getByTestId('hud-fps').innerText()).replace(/\D+/g, ' ').trim().split(' ')[0])).toBeGreaterThan(0);
+  await expect(monitor.page.getByTestId('hud-link')).toContainText('LAN');
+
+  // The pairing token never stays in the camera's address bar.
+  expect(camera.page.url()).not.toContain('p=');
+  expect(monitor.errors).toEqual([]);
+  expect(camera.errors).toEqual([]);
+});
+
+test('monitoring tools, remote camera control, recording, disconnect and re-pair', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  const firstUrl = await pairingUrl(monitor.page);
+
+  // Opening the pairing link directly is what scanning with the iPhone Camera app does.
+  const camera = await openCamera(cameraBrowser, firstUrl);
+  await enableCamera(camera.page);
+  await expectLive(monitor.page);
+  const page = monitor.page;
+
+  // --- framing aids ---
+  await wake(page);
+  await page.getByTestId('tool-grid').click();
+  await page.getByTestId('tool-cross').click();
+  await page.getByTestId('tool-guide').click();
+  await expect(page.getByTestId('guides')).toBeVisible();
+  await expect(page.getByTestId('crosshair')).toBeVisible();
+  await page.getByTestId('tool-grid').click();
+  await page.getByTestId('tool-cross').click();
+  await page.getByTestId('tool-guide').click();
+  await expect(page.getByTestId('guides')).toHaveCount(0);
+
+  // --- focus peaking: the test pattern is green, so red pixels can only come from the peaking overlay ---
+  const isPeakRed = (r: number, g: number, b: number) => r > 200 && g < 110 && b < 110;
+  const viewer = page.getByTestId('viewer');
+  expect(await countPixels(await viewer.screenshot(), isPeakRed)).toBe(0);
+  await wake(page);
+  await page.getByTestId('tool-peaking').click();
+  await expect.poll(async () => countPixels(await viewer.screenshot(), isPeakRed), { timeout: 15_000 }).toBeGreaterThan(200);
+  await wake(page);
+  await page.getByTestId('tool-peaking').click();
+  await expect.poll(async () => countPixels(await viewer.screenshot(), isPeakRed)).toBe(0);
+
+  // --- zebras at 70 %: stripes appear over the brightest parts of the pattern ---
+  await wake(page);
+  await page.getByTestId('tool-options').click();
+  await page.getByRole('radiogroup', { name: 'Zebra threshold' }).getByRole('radio', { name: '70%' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  const isStripe = (r: number, g: number, b: number) => r < 40 && g < 70 && b < 40;
+  const darkBefore = await countPixels(await page.screenshot({ clip: await clipOf(page, 0.2, 0.2, 0.6, 0.6) }), isStripe);
+  await wake(page);
+  await page.getByTestId('tool-zebra').click();
+  await expect
+    .poll(async () => countPixels(await page.screenshot({ clip: await clipOf(page, 0.2, 0.2, 0.6, 0.6) }), isStripe), { timeout: 15_000 })
+    .toBeGreaterThan(darkBefore + 300);
+  await wake(page);
+  await page.getByTestId('tool-zebra').click();
+
+  // --- histogram draws real data ---
+  await wake(page);
+  await page.getByTestId('tool-histogram').click();
+  await expect
+    .poll(() =>
+      page
+        .getByTestId('histogram')
+        .locator('canvas')
+        .evaluate((el) => {
+          const canvas = el as HTMLCanvasElement;
+          const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+          let painted = 0;
+          for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) painted++;
+          return painted;
+        }),
+    )
+    .toBeGreaterThan(100);
+  await wake(page);
+  await page.getByTestId('tool-histogram').click();
+
+  // --- zoom is view-only and resets; rotation swaps the on-screen aspect ---
+  const box = (await viewer.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -900);
+  await expect(page.getByTestId('zoom-badge')).toContainText('×');
+  await wake(page);
+  await page.getByTestId('tool-zoom-reset').click();
+  await expect(page.getByTestId('zoom-badge')).toHaveCount(0);
+
+  const before = (await page.getByTestId('monitor-video').boundingBox())!;
+  expect(before.width).toBeGreaterThan(before.height);
+  await wake(page);
+  await page.getByTestId('tool-rotate').click();
+  await expect.poll(async () => {
+    const rotated = (await page.getByTestId('monitor-video').boundingBox())!;
+    return rotated.height > rotated.width;
+  }).toBe(true);
+  await wake(page);
+  for (let i = 0; i < 3; i++) await page.getByTestId('tool-rotate').click();
+
+  // --- remote control: change the camera's format from the monitor and see it arrive ---
+  await wake(page);
+  await expect(page.getByTestId('hud-res')).toContainText('1280×720');
+  await page.getByTestId('tool-remote').click();
+  const remote = page.getByTestId('remote-sheet');
+  await expect(remote.getByTestId('camera-controls')).toBeVisible();
+  await remote.getByRole('radiogroup', { name: 'Resolution' }).getByRole('radio', { name: '480p' }).click();
+  await expect(remote.getByTestId('format-actual')).toContainText('640×480', { timeout: 20_000 });
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await wake(page);
+  await expect(page.getByTestId('hud-res')).toContainText('640×480', { timeout: 20_000 });
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live');
+
+  // --- recording: a real file comes out, and the camera shows a tally while it runs ---
+  await wake(page);
+  await page.getByTestId('tool-record').click();
+  await expect(page.getByTestId('hud-rec')).toBeVisible();
+  await expect(camera.page.getByTestId('tally')).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(3000);
+  await wake(page);
+  await page.getByTestId('tool-record').click();
+  await expect(page.getByTestId('clip-card')).toBeVisible();
+  await expect(camera.page.getByTestId('tally')).toHaveCount(0, { timeout: 10_000 });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clip-save').click()]);
+  expect(download.suggestedFilename()).toMatch(/^camlink-.*\.(webm|mp4)$/);
+  const saved = join(workDir, download.suggestedFilename());
+  await download.saveAs(saved);
+  expect(statSync(saved).size).toBeGreaterThan(20_000);
+
+  // --- camera-side standby keeps streaming ---
+  const cam = camera.page;
+  if ((await cam.getByTestId('camera-rail').evaluate((el) => getComputedStyle(el).opacity)) === '0') {
+    await cam.getByRole('button', { name: 'Show controls' }).click();
+  }
+  await cam.getByTestId('cam-standby').click();
+  await expect(cam.getByTestId('standby')).toBeVisible();
+  const t0 = (await videoState(page)).time;
+  await page.waitForTimeout(1500);
+  expect((await videoState(page)).time).toBeGreaterThan(t0);
+  await cam.getByTestId('standby').click();
+  await expect(cam.getByTestId('standby')).toHaveCount(0);
+
+  // --- disconnect from the monitor: both sides reset, and the old code is dead ---
+  await wake(page);
+  await page.getByTestId('tool-disconnect').click();
+  await expect(page.getByTestId('pairing-panel')).toBeVisible();
+  const secondUrl = await pairingUrl(page);
+  expect(secondUrl).not.toBe(firstUrl);
+  await expect(cam.getByTestId('scanner')).toBeVisible({ timeout: 15_000 });
+  await expect(cam.getByTestId('scanner')).toContainText('The monitor ended the session');
+
+  // --- re-pair by pasting the new link ---
+  await cam.getByTestId('paste-open').click();
+  await cam.getByTestId('paste-input').fill(secondUrl);
+  await cam.getByTestId('paste-submit').click();
+  await expectLive(page);
+
+  expect(monitor.errors).toEqual([]);
+  expect(camera.errors).toEqual([]);
+});
+
+/** A clip rectangle given as fractions of the viewer. */
+async function clipOf(page: Page, x: number, y: number, w: number, h: number) {
+  const box = (await page.getByTestId('viewer').boundingBox())!;
+  return { x: box.x + box.width * x, y: box.y + box.height * y, width: box.width * w, height: box.height * h };
+}
+
+test('a paired session is closed to everyone else, and bad codes are explained', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const intruderBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  const url = await pairingUrl(monitor.page);
+
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(monitor.page);
+
+  // Someone else who photographed the same QR code cannot get in once it has been used.
+  const intruder = await openCamera(intruderBrowser, url);
+  await enableCamera(intruder.page);
+  await expect(intruder.page.getByTestId('join-failure')).toBeVisible({ timeout: 60_000 });
+  await expect(intruder.page.getByTestId('join-failure')).toContainText(/did not answer|already has a camera/);
+  await expect(monitor.page.getByTestId('monitor-live')).toHaveAttribute('data-phase', 'live');
+
+  // Text that is not a pairing code at all.
+  await intruder.page.getByRole('button', { name: 'Scan again' }).click();
+  await intruder.page.getByTestId('paste-open').click();
+  await intruder.page.getByTestId('paste-input').fill('https://example.com/not-a-pairing-code');
+  await intruder.page.getByTestId('paste-submit').click();
+  await expect(intruder.page.getByTestId('join-failure')).toContainText('Not a CAMLINK code');
+
+  // A well-formed code that no monitor is showing (random secret).
+  const bogus = `${site.url}#/camera?p=${Buffer.concat([Buffer.from([1]), Buffer.alloc(16, 7), Buffer.from([0xff, 0xff, 0xff, 0xf0]), Buffer.alloc(8, 9)]).toString('base64url')}`;
+  await intruder.page.getByRole('button', { name: 'Scan again' }).click();
+  await intruder.page.getByTestId('paste-open').click();
+  await intruder.page.getByTestId('paste-input').fill(bogus);
+  await intruder.page.getByTestId('paste-submit').click();
+  await expect(intruder.page.getByTestId('join-failure')).toContainText('The monitor did not answer', { timeout: 60_000 });
+
+  // The legitimate stream was never disturbed.
+  const t0 = (await videoState(monitor.page)).time;
+  await monitor.page.waitForTimeout(1200);
+  expect((await videoState(monitor.page)).time).toBeGreaterThan(t0);
+});
+
+test('the link recovers when either page reloads and survives a signaling outage', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  const url = await pairingUrl(monitor.page);
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(monitor.page);
+
+  // Signaling goes away: the peer-to-peer video must not care.
+  relay.stop();
+  const t0 = (await videoState(monitor.page)).time;
+  await monitor.page.waitForTimeout(3000);
+  expect((await videoState(monitor.page)).time).toBeGreaterThan(t0 + 1.5);
+  await expect(monitor.page.getByTestId('monitor-live')).toHaveAttribute('data-phase', 'live');
+  await relay.restart();
+
+  // iOS routinely discards a background page. Reloading the camera must resume without re-pairing.
+  await camera.page.reload();
+  await enableCamera(camera.page);
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live', { timeout: 60_000 });
+  await expectLive(monitor.page);
+  const t1 = (await videoState(monitor.page)).time;
+  await monitor.page.waitForTimeout(1200);
+  expect((await videoState(monitor.page)).time).toBeGreaterThan(t1);
+
+  // Same for the monitor.
+  await monitor.page.reload();
+  await expectLive(monitor.page);
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live', { timeout: 30_000 });
+
+  // Ending the session from the camera returns the monitor to a fresh code.
+  const cam = camera.page;
+  if ((await cam.getByTestId('camera-rail').evaluate((el) => getComputedStyle(el).opacity)) === '0') {
+    await cam.getByRole('button', { name: 'Show controls' }).click();
+  }
+  await cam.getByTestId('cam-disconnect').click();
+  await expect(monitor.page.getByTestId('pairing-panel')).toBeVisible({ timeout: 20_000 });
+  expect(await pairingUrl(monitor.page)).not.toBe(url);
+});
+
+test('wired input shows a local capture device with the monitoring tools', async () => {
+  const browser = await launch();
+  const monitor = await openMonitor(browser);
+  await pairingUrl(monitor.page);
+  await monitor.page.getByTestId('wired-input').click();
+  const view = monitor.page.getByTestId('wired-input-view');
+  await expect(view).toBeVisible();
+  await expect(view).toContainText('Wired input');
+  await expect.poll(async () => (await videoState(monitor.page)).width, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(view).toContainText('no network');
+
+  await wake(monitor.page);
+  await monitor.page.getByTestId('tool-grid').click();
+  await expect(monitor.page.getByTestId('guides')).toBeVisible();
+  await monitor.page.getByTestId('tool-grid').click();
+  await monitor.page.getByTestId('tool-disconnect').click();
+  await expect(monitor.page.getByTestId('pairing-panel')).toBeVisible();
+  expect(monitor.errors).toEqual([]);
+});

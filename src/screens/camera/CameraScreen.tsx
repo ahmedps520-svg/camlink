@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useResource } from '../../app/hooks';
 import { navigate, useRoute } from '../../app/router';
 import { CameraController, SCAN_MODE } from '../../lib/camera/controller';
 import { chooseStreamMode, savePreferredMode } from '../../lib/camera/preferences';
 import { checkCompatibility, env } from '../../lib/platform/env';
 import { CameraSession } from '../../lib/rtc/cameraSession';
+import { loadResumableSession } from '../../lib/rtc/sessionStore';
 import { createLogger } from '../../lib/util/log';
 import { useStore } from '../../lib/util/store';
 import { Icon } from '../../ui/icons';
@@ -22,20 +24,18 @@ interface Parts {
 /** Camera role: owns the camera and its link for as long as the screen is open. */
 export function CameraScreen() {
   const route = useRoute();
-  const [parts, setParts] = useState<Parts | null>(null);
   // The pairing token from a scanned link. Captured once, then removed from the address bar.
   const [token] = useState(() => route.params.get('p'));
-
-  useEffect(() => {
-    const camera = new CameraController(SCAN_MODE);
-    const session = new CameraSession(camera, savePreferredMode);
-    setParts({ camera, session });
-    return () => {
-      session.dispose();
-      camera.dispose();
-      setParts(null);
-    };
-  }, []);
+  const parts = useResource<Parts>(
+    () => {
+      const camera = new CameraController(SCAN_MODE);
+      return { camera, session: new CameraSession(camera, savePreferredMode) };
+    },
+    (value) => {
+      value.session.dispose();
+      value.camera.dispose();
+    },
+  );
 
   useEffect(() => {
     if (token) navigate('/camera', { replace: true });
@@ -50,6 +50,7 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
   const link = useStore(session.store);
   const [started, setStarted] = useState(false);
   const [guide, setGuide] = useState(false);
+  const [hasToken, setHasToken] = useState(token !== null);
   const pendingToken = useRef(token);
   const startedRef = useRef(false);
   const issues = checkCompatibility('camera');
@@ -82,6 +83,7 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
     }
     const scanned = pendingToken.current;
     pendingToken.current = null;
+    setHasToken(false);
     if (scanned) {
       await join(scanned);
     } else if (await session.tryResume()) {
@@ -89,9 +91,16 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
     }
   }, [camera, session, join, enterStreamMode]);
 
-  // Skip the explanation screen when the browser already has permission.
+  // Go straight to the camera when the intent is already clear: a pairing link was just opened
+  // (the code was scanned with the phone's Camera app), a session is waiting to be resumed after
+  // a reload, or the browser already holds camera permission.
+  const blocked = blockers.length > 0;
   useEffect(() => {
-    if (blockers.length > 0) return;
+    if (blocked) return;
+    if (pendingToken.current || loadResumableSession('camera')) {
+      void start();
+      return;
+    }
     let cancelled = false;
     const permissions = navigator.permissions as Permissions | undefined;
     permissions
@@ -103,12 +112,10 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [blocked, start]);
 
   const exit = () => {
-    session.disconnect();
-    navigate('/');
+    void session.disconnect().finally(() => navigate('/'));
   };
 
   const overlay = guide ? <ConnectionGuide onClose={() => setGuide(false)} /> : null;
@@ -168,7 +175,7 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
               </div>
             )}
 
-            {pendingToken.current && cam.status !== 'error' && (
+            {hasToken && cam.status !== 'error' && (
               <Notice tone="ok" title="Pairing code received">
                 Allow the camera and CAMLINK connects to the monitor straight away.
               </Notice>

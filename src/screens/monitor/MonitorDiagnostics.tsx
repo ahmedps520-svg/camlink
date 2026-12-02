@@ -1,3 +1,4 @@
+import { useNow } from '../../app/hooks';
 import { describeCodec } from '../../lib/rtc/codecs';
 import type { MonitorState } from '../../lib/rtc/monitorSession';
 import { formatBitrate, formatDuration } from '../../lib/util/misc';
@@ -21,7 +22,8 @@ export function MonitorDiagnostics({
   onClose: () => void;
 }) {
   const { stats, cameraTelemetry: cam, latency, quality } = state;
-  const expiresIn = state.sessionExpiresAt ? Math.max(0, (state.sessionExpiresAt - Date.now()) / 1000) : null;
+  const now = useNow(1000);
+  const expiresIn = state.sessionExpiresAt ? Math.max(0, (state.sessionExpiresAt - now) / 1000) : null;
   return (
     <Sheet title="Diagnostics" onClose={onClose} wide testId="diagnostics-sheet">
       <SectionTitle>Link</SectionTitle>
@@ -82,7 +84,7 @@ export function MonitorDiagnostics({
           <Row label="Capturing" value={cam.capture ? `${cam.capture.w}×${cam.capture.h}${cam.capture.fps != null ? ` @ ${cam.capture.fps.toFixed(1)}` : ''}` : '—'} />
           <Row label="Sending" value={cam.sent ? `${cam.sent.w}×${cam.sent.h}${cam.sent.fps != null ? ` @ ${cam.sent.fps.toFixed(1)}` : ''}` : '—'} />
           <Row label="Bitrate" value={`${formatBitrate(cam.bitrate)} of ${formatBitrate(cam.maxBitrate)} ceiling`} />
-          <Row label="Network estimate" value={formatBitrate(cam.availableBitrate)} />
+          <Row label="Bandwidth estimate" value={formatBitrate(cam.availableBitrate)} />
           <Row
             label="Limited by"
             value={cam.limitation ? (LIMITATION_TEXT[cam.limitation] ?? cam.limitation) : 'not reported'}

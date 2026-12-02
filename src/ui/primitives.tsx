@@ -289,7 +289,7 @@ export function Sheet({
 
   return (
     <div className="animate-fade-in absolute inset-0 z-40 flex items-end justify-center sm:items-stretch sm:justify-end" data-testid={testId}>
-      <button type="button" aria-label="Close panel" className="absolute inset-0 bg-black/45" onClick={onClose} />
+      <button type="button" aria-label="Close panel" className="absolute inset-0 bg-black/35 sm:bg-black/15" onClick={onClose} />
       <div
         ref={ref}
         role="dialog"

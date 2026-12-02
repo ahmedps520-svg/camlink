@@ -1,3 +1,4 @@
+import { useNow } from '../../app/hooks';
 import type { CameraState } from '../../lib/camera/controller';
 import type { CameraLinkState } from '../../lib/rtc/cameraSession';
 import { describeCodec } from '../../lib/rtc/codecs';
@@ -24,7 +25,8 @@ export function CameraDiagnostics({
   onClose: () => void;
 }) {
   const { stats, monitorTelemetry: mon } = link;
-  const expiresIn = link.sessionExpiresAt ? Math.max(0, (link.sessionExpiresAt - Date.now()) / 1000) : null;
+  const now = useNow(1000);
+  const expiresIn = link.sessionExpiresAt ? Math.max(0, (link.sessionExpiresAt - now) / 1000) : null;
   return (
     <Sheet title="Diagnostics" onClose={onClose} wide testId="camera-diagnostics">
       <SectionTitle>Link</SectionTitle>
@@ -33,7 +35,7 @@ export function CameraDiagnostics({
       <PathRows path={stats?.path ?? null} localAddresses={link.localAddresses} />
       <Row label="Round trip" value={ms(stats?.rttMs, 1)} />
       <Row label="Loss reported" value={pct(stats?.lossPct)} tone={(stats?.lossPct ?? 0) >= 2 ? 'warn' : undefined} />
-      <Row label="Network estimate" value={formatBitrate(stats?.availableBitrate)} />
+      <Row label="Bandwidth estimate" value={formatBitrate(stats?.availableBitrate)} />
       <Row label="Control channel" value={link.channelOpen ? (link.monitorAlive ? 'open' : 'open, monitor silent') : 'closed'} />
       <Row label="Session expires" value={expiresIn != null ? `in ${formatDuration(expiresIn)}` : '—'} />
       <p className="mt-2 text-[11px] leading-relaxed text-fg-3">

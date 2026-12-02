@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAutoHide, usePersistentState, useWakeLock } from '../../app/hooks';
+import { useAutoHide, usePersistentState, useResource, useWakeLock } from '../../app/hooks';
 import { navigate } from '../../app/router';
 import { MonitorRecorder, saveRecording, type RecordingResult } from '../../lib/monitor/recorder';
 import { enterFullscreen, exitFullscreen, isFullscreen, onFullscreenChange } from '../../lib/platform/fullscreen';
@@ -26,33 +26,26 @@ type SheetName = 'options' | 'remote' | 'info' | 'settings' | 'guide';
 
 export const TOOLS_STORAGE_KEY = 'camlink.monitor.tools';
 
-/** Monitor role: owns one MonitorSession for as long as the screen is open. */
+/** Monitor role. Remounting the host (new key) builds a fresh session, e.g. after connection settings change. */
 export function MonitorScreen() {
   const [epoch, setEpoch] = useState(0);
   const [mode, setMode] = useState<'link' | 'wired'>('link');
-  const [session, setSession] = useState<MonitorSession | null>(null);
-
-  useEffect(() => {
-    if (mode !== 'link') return;
-    const next = new MonitorSession();
-    setSession(next);
-    void next.start();
-    return () => {
-      next.dispose();
-      setSession(null);
-    };
-  }, [epoch, mode]);
-
   if (mode === 'wired') return <WiredInput onClose={() => setMode('link')} />;
-  if (!session) return <div className="absolute inset-0 bg-black" />;
-  return (
-    <MonitorLink
-      key={epoch}
-      session={session}
-      onRestart={() => setEpoch((n) => n + 1)}
-      onWiredInput={() => setMode('wired')}
-    />
+  return <MonitorHost key={epoch} onRestart={() => setEpoch((n) => n + 1)} onWiredInput={() => setMode('wired')} />;
+}
+
+/** Owns one MonitorSession for as long as it is mounted. */
+function MonitorHost({ onRestart, onWiredInput }: { onRestart: () => void; onWiredInput: () => void }) {
+  const session = useResource(
+    () => {
+      const next = new MonitorSession();
+      void next.start();
+      return next;
+    },
+    (value) => value.dispose(),
   );
+  if (!session) return <div className="absolute inset-0 bg-black" />;
+  return <MonitorLink session={session} onRestart={onRestart} onWiredInput={onWiredInput} />;
 }
 
 function MonitorLink({ session, onRestart, onWiredInput }: { session: MonitorSession; onRestart: () => void; onWiredInput: () => void }) {
@@ -66,18 +59,13 @@ function MonitorLink({ session, onRestart, onWiredInput }: { session: MonitorSes
   const [recording, setRecording] = useState<RecordingInfo>({ recording: false, startedAt: 0, bytes: 0 });
   const [clip, setClip] = useState<RecordingResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [everLive, setEverLive] = useState(false);
   const viewer = useRef<ViewerHandle | null>(null);
   const wakeLock = useWakeLock(true);
 
   const patchTools = useCallback((patch: Partial<ViewTools>) => setTools((prev) => ({ ...prev, ...patch })), [setTools]);
 
   // The picture stays on screen through a reconnect once it has been live; before that the pairing view explains what is happening.
-  useEffect(() => {
-    if (state.phase === 'live') setEverLive(true);
-    else if (state.phase === 'pairing' || state.phase === 'starting') setEverLive(false);
-  }, [state.phase]);
-  const inViewer = state.phase === 'live' || (state.phase === 'reconnecting' && everLive && !state.resuming);
+  const inViewer = state.phase === 'live' || (state.phase === 'reconnecting' && state.everLive && !state.resuming);
 
   const chrome = useAutoHide(4000, sheet !== null || !inViewer || clip !== null);
 
@@ -149,8 +137,22 @@ function MonitorLink({ session, onRestart, onWiredInput }: { session: MonitorSes
   const sendCommand = useCallback((command: CameraCommand) => session.sendCommand(command), [session]);
   const getVideo = useCallback(() => viewer.current?.video() ?? null, []);
 
+  // Without a wake lock (older iOS, or a Home Screen app before iOS 18.4) the display may dim mid-shot.
+  // Wait a few seconds before saying so: the lock is requested asynchronously.
+  const [wakeGraceOver, setWakeGraceOver] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setWakeGraceOver(true), 4000);
+    return () => clearTimeout(id);
+  }, []);
+  const sleepRisk = wakeGraceOver && !wakeLock.held;
+
   // Important warnings stay visible; informational ones follow the rest of the chrome.
-  const alert: LinkAlert | undefined = state.alerts.find((a) => a.level !== 'info') ?? (chrome.visible ? state.alerts[0] : undefined);
+  const infoAlert: LinkAlert | undefined =
+    state.alerts[0] ??
+    (sleepRisk
+      ? { id: 'wake', level: 'info', text: 'This browser did not grant a screen wake lock. Set Auto-Lock to Never in Settings while monitoring.' }
+      : undefined);
+  const alert: LinkAlert | undefined = state.alerts.find((a) => a.level !== 'info') ?? (chrome.visible ? infoAlert : undefined);
 
   const sheets = (
     <>
@@ -183,6 +185,7 @@ function MonitorLink({ session, onRestart, onWiredInput }: { session: MonitorSes
       <div className="absolute inset-0">
         <PairingPanel
           state={state}
+          awake={wakeLock.held}
           onNewCode={() => void session.repair()}
           onGuide={() => setSheet('guide')}
           onSettings={() => setSheet('settings')}

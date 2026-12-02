@@ -15,7 +15,7 @@ import { RelayPool, type RelayStatus } from '../signaling/relayPool';
 import { DeliveryError, SecureChannel, type IncomingMessage } from '../signaling/secureChannel';
 import { bytesEqual, fromBase64Url, randomBytes, toBase64Url } from '../util/bytes';
 import { createLogger } from '../util/log';
-import { errorMessage, SerialQueue } from '../util/misc';
+import { errorMessage, SerialQueue, sleep } from '../util/misc';
 import { Store } from '../util/store';
 import { cameraCodecPreference, codecFamily, describeCodec, sendCodecFamilies } from './codecs';
 import { mergeIceServers, resolveIceSetup } from './iceConfig';
@@ -223,8 +223,13 @@ export class CameraSession {
   }
 
   /** Ends the session on both devices. */
-  disconnect(): void {
-    this.sayBye('user');
+  async disconnect(): Promise<void> {
+    if (this.session) {
+      sendControl(this.dc, { t: 'bye', reason: 'user' });
+      // Give the goodbye a moment to leave before the channel is closed.
+      await Promise.race([this.channel?.post('bye', { reason: 'user' }) ?? Promise.resolve(), sleep(400)]);
+      await sleep(120);
+    }
     this.endSession();
   }
 

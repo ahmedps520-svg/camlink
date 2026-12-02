@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAutoHide, usePersistentState, useWakeLock } from '../../app/hooks';
+import { useAutoHide, useNow, usePersistentState, useResource, useWakeLock } from '../../app/hooks';
 import { CameraController } from '../../lib/camera/controller';
 import { localCameraCaps, runLocalCameraCommand } from '../../lib/camera/localCommands';
 import { MonitorRecorder, saveRecording, type RecordingResult } from '../../lib/monitor/recorder';
@@ -24,18 +24,15 @@ import { DEFAULT_TOOLS, Viewer, type ViewTools, type ViewerHandle } from './View
  * capture hardware.
  */
 export function WiredInput({ onClose }: { onClose: () => void }) {
-  const [controller, setController] = useState<CameraController | null>(null);
-
-  useEffect(() => {
-    // Capture adapters usually deliver 1080p60; the read-back shows what this one really gives.
-    const next = new CameraController({ width: 1920, height: 1080, fps: 60 });
-    setController(next);
-    void next.start({ facing: 'unknown' });
-    return () => {
-      next.dispose();
-      setController(null);
-    };
-  }, []);
+  const controller = useResource(
+    () => {
+      // Capture adapters usually deliver 1080p60; the read-back shows what this one really gives.
+      const next = new CameraController({ width: 1920, height: 1080, fps: 60 });
+      void next.start({ facing: 'unknown' });
+      return next;
+    },
+    (value) => value.dispose(),
+  );
 
   if (!controller) return <div className="absolute inset-0 bg-black" />;
   return <WiredView controller={controller} onClose={onClose} />;
@@ -54,6 +51,7 @@ function WiredView({ controller, onClose }: { controller: CameraController; onCl
   const [toast, setToast] = useState<string | null>(null);
   const viewer = useRef<ViewerHandle | null>(null);
   useWakeLock(true);
+  const now = useNow(1000, recording.recording);
   const live = cam.status === 'live' && cam.stream !== null;
   const chrome = useAutoHide(4000, sheet !== null || !live || clip !== null);
 
@@ -166,7 +164,7 @@ function WiredView({ controller, onClose }: { controller: CameraController; onCl
                 <Divider vertical />
                 <div className="flex shrink-0 items-center gap-2 px-3">
                   <StatusDot tone="rec" blink />
-                  <span className="readout text-[12px] text-rec">REC {formatDuration((Date.now() - recording.startedAt) / 1000)}</span>
+                  <span className="readout text-[12px] text-rec">REC {formatDuration((now - recording.startedAt) / 1000)}</span>
                   <span className="readout text-[10px] text-fg-3">{formatBytes(recording.bytes)}</span>
                 </div>
               </>
