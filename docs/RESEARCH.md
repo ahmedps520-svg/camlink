@@ -160,6 +160,7 @@ See [WIRED.md](WIRED.md) for what this means in practice.
 
 - **Source.** Public MQTT brokers that accept anonymous secure-WebSocket connections: `wss://broker.emqx.io:8084/mqtt`, `wss://broker.hivemq.com:8884/mqtt`, `wss://test.mosquitto.org:8081`, and `wss://public.cloud.shiftr.io` on port 443 with the fixed login `public` / `public`. Their operators publish them for testing only.[^B1]
 - **Report.** `mqtt.eclipseprojects.io` was not answering in November 2026, so it is not used.
+- **Tested.** Pairing through `public.cloud.shiftr.io` worked from the build environment. The other three use ports that environment blocks and were not tested.
 - **Source.** Cloudflare Durable Objects are available on the Workers Free plan (SQLite-backed), including WebSocket hibernation.[^B2]
 - **Source.** Cloudflare's TURN service has a 1,000 GB free tier. Credentials are minted by `POST https://rtc.live.cloudflare.com/v1/turn/keys/{key id}/credentials/generate-ice-servers` with a bearer token.[^B3]
 - **Report.** Metered's Open Relay TURN now needs an account and API key; the old shared login is rejected.

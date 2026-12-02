@@ -284,9 +284,11 @@ export function StreamView({ camera, session, cam, link, onGuide, onExit }: Prop
             </div>
           )}
           <div className="mx-2 mb-2 flex items-center gap-0.5 overflow-x-auto rounded-[10px] border border-line bg-ink-1/85 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <IconButton label="Switch front / rear camera" caption="Flip" onClick={() => void camera.flip()} disabled={cam.busy} data-testid="cam-flip">
-              <Icon.SwitchCamera />
-            </IconButton>
+            {cam.devices.length > 1 && (
+              <IconButton label="Switch front / rear camera" caption="Flip" onClick={() => void camera.flip()} disabled={cam.busy} data-testid="cam-flip">
+                <Icon.SwitchCamera />
+              </IconButton>
+            )}
             {torch && (
               <IconButton label="Torch" caption="Torch" active={torch.value === true} onClick={() => camera.setControl('torch', torch.value !== true)} data-testid="cam-torch">
                 <Icon.Torch />

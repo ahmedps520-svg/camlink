@@ -2,7 +2,7 @@
   "name": "camlink",
   "private": true,
   "version": "1.0.0",
-  "description": "CAMLINK — turn an iPhone into a live camera and an iPad into a wireless monitor. WebRTC peer-to-peer PWA.",
+  "description": "CAMLINK \u2014 turn an iPhone into a live camera and an iPad into a wireless monitor. WebRTC peer-to-peer PWA.",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test --trace off",
+    "test:public-relays": "CAMLINK_PUBLIC_RELAYS=1 playwright test --trace off -g \"public relays\"",
     "relay": "node server/relay-node/server.mjs",
     "relay:probe": "node server/probe.mjs",
     "icons": "node scripts/generate-icons.mjs"

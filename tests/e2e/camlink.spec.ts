@@ -311,6 +311,26 @@ test('monitoring tools, remote camera control, recording, disconnect and re-pair
   await wake(page);
   for (let i = 0; i < 3; i++) await page.getByTestId('tool-rotate').click();
 
+  // --- fit shows the whole frame; fill covers the screen and crops; mirror flips the display ---
+  const stageBox = (await viewer.boundingBox())!;
+  const fitted = (await page.getByTestId('monitor-video').boundingBox())!;
+  expect(fitted.width).toBeLessThanOrEqual(stageBox.width + 1);
+  expect(fitted.height).toBeLessThanOrEqual(stageBox.height + 1);
+  await wake(page);
+  await page.getByTestId('tool-fit').click();
+  await expect.poll(async () => {
+    const filled = (await page.getByTestId('monitor-video').boundingBox())!;
+    return filled.width >= stageBox.width - 1 && filled.height >= stageBox.height - 1;
+  }).toBe(true);
+  await wake(page);
+  await page.getByTestId('tool-fit').click();
+  await wake(page);
+  await page.getByTestId('tool-mirror').click();
+  await expect.poll(() => page.getByTestId('monitor-video').evaluate((el) => new DOMMatrix(getComputedStyle(el.parentElement!).transform).a)).toBeLessThan(0);
+  await wake(page);
+  await page.getByTestId('tool-mirror').click();
+  await expect.poll(() => page.getByTestId('monitor-video').evaluate((el) => new DOMMatrix(getComputedStyle(el.parentElement!).transform).a)).toBeGreaterThan(0);
+
   // --- remote control: change the camera's format from the monitor and see it arrive ---
   await wake(page);
   await expect(page.getByTestId('hud-res')).toContainText('1280×720');
@@ -473,6 +493,18 @@ test('wired input shows a local capture device with the monitoring tools', async
   await monitor.page.getByTestId('tool-grid').click();
   await expect(monitor.page.getByTestId('guides')).toBeVisible();
   await monitor.page.getByTestId('tool-grid').click();
+
+  // The capture device and its format can be chosen, and the read-back shows what it delivers.
+  await wake(monitor.page);
+  await monitor.page.getByTestId('tool-source').click();
+  const source = monitor.page.getByTestId('wired-source-sheet');
+  await expect(source).toContainText('fake_device_0');
+  await source.getByRole('radiogroup', { name: 'Resolution' }).getByRole('radio', { name: '720p', exact: true }).click();
+  await expect(source.getByTestId('format-actual')).toContainText('1280×720', { timeout: 20_000 });
+  await monitor.page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect.poll(async () => (await videoState(monitor.page)).width).toBe(1280);
+
+  await wake(monitor.page);
   await monitor.page.getByTestId('tool-disconnect').click();
   await expect(monitor.page.getByTestId('pairing-panel')).toBeVisible();
   expect(monitor.errors).toEqual([]);
@@ -843,4 +875,40 @@ test('with a TURN server and "relay only", the video is relayed and labelled as 
   } finally {
     turn.stop();
   }
+});
+
+/**
+ * Opt-in: pairs through the public relays that are built into the app, with no
+ * local relay involved. It depends on third-party services and on what your
+ * network lets through, so it does not run by default:
+ *
+ *   npm run test:public-relays
+ */
+test('pairing works through the built-in public relays', async () => {
+  test.skip(!process.env.CAMLINK_PUBLIC_RELAYS, 'opt-in: set CAMLINK_PUBLIC_RELAYS=1 (npm run test:public-relays)');
+
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  // No relay override: this is exactly what a freshly deployed site does.
+  const page = await (await monitorBrowser.newContext({ viewport: { width: 1180, height: 820 } })).newPage();
+  await page.goto(`${site.url}#/monitor`);
+  await expect(page.getByTestId('pairing-url')).toHaveValue(/#\/camera\?p=/);
+  await expect(page.getByTestId('relay-status')).toContainText(/[1-9]\/\d+ relays online/, { timeout: 30_000 });
+  // Give the slower brokers a moment, then report each one.
+  await page.waitForTimeout(6000);
+  await page.getByRole('button', { name: 'Diagnostics' }).click();
+  const sheet = await page.getByTestId('diagnostics-sheet').innerText();
+  const relays = sheet.slice(sheet.indexOf('SIGNALING RELAYS'), sheet.indexOf('TURN')).split('\n').filter(Boolean).slice(1);
+  console.log(`\n  Built-in relays as seen from this network:\n    ${relays.join(' ').replace(/(ONLINE|UNREACHABLE|CONNECTING|RETRYING)/g, '$1\n   ').trim()}\n`);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+  const url = await page.getByTestId('pairing-url').inputValue();
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(page);
+
+  // Leave nothing behind on the public brokers.
+  await wake(page);
+  await page.getByTestId('tool-disconnect').click();
+  await expect(page.getByTestId('pairing-panel')).toBeVisible();
 });

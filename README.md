@@ -10,7 +10,7 @@ The iPad shows a QR code, the iPhone scans it, and the live picture appears on t
 
 ## Status: read this first
 
-The whole flow is covered by automated tests that drive two real browsers over a real WebRTC connection: pairing by scanning the QR code, live video, every monitoring tool, remote control, recording, recovery from a network dropout, and the TURN relay. Those tests pass locally and on GitHub's runners.
+The whole flow is covered by automated tests that drive two real browsers over a real WebRTC connection: pairing by scanning the QR code, live video, the monitoring tools, remote control, recording, recovery from a network dropout, and the TURN relay. Those tests pass locally and on GitHub's runners.
 
 **It has not been run on a physical iPhone or iPad.** The tests use Chromium. Everything specific to iOS and Safari was written from WebKit's source code and Apple's documentation, and the app checks at run time and reports what it actually gets. See [What has and has not been verified](#what-has-and-has-not-been-verified) before relying on it.
 
@@ -163,6 +163,7 @@ Open `https://<your computer's address>:5173` on both devices and accept the cer
 | `npm run lint` | Lint |
 | `npm test` | Unit and integration tests |
 | `npm run test:e2e` | End-to-end tests (run `npm run build` first) |
+| `npm run test:public-relays` | Pair through the built-in public relays and report which are reachable |
 | `npm run relay` | Run the signaling relay locally on port 8787 |
 | `npm run relay:probe -- <address>` | Check that a relay speaks the protocol |
 | `npm run icons` | Regenerate the app icons |
@@ -203,6 +204,7 @@ Full description: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Pairing codes rotating out
 - Recovery after a full network cut between the peers, after either page reloads, and through a signaling outage
 - A TURN relay in relay-only mode
+- Pairing through a built-in public broker with no configuration (shiftr.io, the one on port 443), run by hand from the build environment
 - The wired capture-input view
 - The app shell under a sub-path, the manifest and icons, and loading offline
 - Both relay servers against the same protocol checks, the Cloudflare one in Cloudflare's local runtime
@@ -210,7 +212,7 @@ Full description: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 **Not verified:**
 
 - **Anything on a physical iPhone or iPad.** No device was available. This is the main caveat.
-- The public MQTT brokers. They were not reachable from the build environment. The MQTT client is tested against a real broker of the same protocol.
+- Three of the four built-in public MQTT brokers (EMQX, HiveMQ, Mosquitto). They use ports the build environment blocks. The fourth was tested; see above. Run `npm run test:public-relays` to see which ones work from your network.
 - 4K from an iPhone end to end. WebKit exposes 4K capture and permits encoding it; no measurement was found.
 - The iPhone's Personal Hotspot as the link. Expected to work; see [docs/WIRED.md](docs/WIRED.md).
 - A specific HDMI capture adapter on an iPad.

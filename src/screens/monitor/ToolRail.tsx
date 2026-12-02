@@ -137,9 +137,15 @@ export function ToolRail(props: Props) {
               {props.fullscreen ? <Icon.ExitFullscreen /> : <Icon.Fullscreen />}
             </IconButton>
           )}
-          <IconButton label="Diagnostics" caption="Info" onClick={props.onInfo} data-testid="tool-info">
-            <Icon.Info />
-          </IconButton>
+          {props.remote ? (
+            <IconButton label="Diagnostics" caption="Info" onClick={props.onInfo} data-testid="tool-info">
+              <Icon.Info />
+            </IconButton>
+          ) : (
+            <IconButton label="Input device and format" caption="Source" onClick={props.onInfo} data-testid="tool-source">
+              <Icon.Cable />
+            </IconButton>
+          )}
 
           <span className="min-w-1 flex-1" />
 

@@ -171,9 +171,11 @@ export function Scanner({ camera, link, onCode, onDismissFailure, onGuide, onExi
                 <Icon.Torch />
               </IconButton>
             )}
-            <IconButton label="Switch front / rear camera" caption="Flip" onClick={() => void camera.flip()} disabled={cam.busy}>
-              <Icon.SwitchCamera />
-            </IconButton>
+            {cam.devices.length > 1 && (
+              <IconButton label="Switch front / rear camera" caption="Flip" onClick={() => void camera.flip()} disabled={cam.busy}>
+                <Icon.SwitchCamera />
+              </IconButton>
+            )}
             <IconButton label="Paste a pairing link" caption="Paste" onClick={() => setPasteOpen(true)} data-testid="paste-open">
               <Icon.Paste />
             </IconButton>
