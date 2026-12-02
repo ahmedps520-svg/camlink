@@ -1,4 +1,6 @@
 import type { CameraController, CaptureMode } from '../camera/controller';
+import { modePriority } from '../camera/localCommands';
+import type { ModePriority } from '../camera/preferences';
 import { watchBattery, type BatteryReading } from '../platform/battery';
 import { deviceInfo } from '../platform/env';
 import {
@@ -181,7 +183,7 @@ export class CameraSession {
   constructor(
     private readonly camera: CameraController,
     /** Called when the monitor picks a new capture format, so the choice can be remembered. */
-    private readonly onModeChosen?: (mode: CaptureMode) => void,
+    private readonly onModeChosen?: (mode: CaptureMode, priority: ModePriority) => void,
   ) {
     this.store = new Store<CameraLinkState>({
       phase: 'idle',
@@ -912,11 +914,10 @@ export class CameraSession {
     try {
       switch (command.name) {
         case 'setMode': {
-          const current = this.camera.store.get().requested;
           const mode = { width: command.width, height: command.height, fps: command.fps };
-          const fpsOnly = current.width === mode.width && current.height === mode.height && current.fps !== mode.fps;
-          await this.camera.setMode(mode, fpsOnly ? 'fps' : 'resolution');
-          this.onModeChosen?.(mode);
+          const priority = modePriority(this.camera.store.get().requested, mode);
+          await this.camera.setMode(mode, priority);
+          this.onModeChosen?.(mode, priority);
           break;
         }
         case 'selectDevice':

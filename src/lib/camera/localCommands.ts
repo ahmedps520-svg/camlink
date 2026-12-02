@@ -1,13 +1,21 @@
 import type { CameraCapsMessage, CameraCommand } from '../rtc/protocol';
-import type { CameraController, CameraState } from './controller';
+import type { CameraController, CameraState, CaptureMode } from './controller';
+import type { ModePriority } from './preferences';
+
+/**
+ * Which half of a format the user just chose. Changing only the frame rate
+ * means the rate matters and the size may give way; anything else keeps the size.
+ */
+export function modePriority(current: CaptureMode, next: CaptureMode): ModePriority {
+  return current.width === next.width && current.height === next.height && current.fps !== next.fps ? 'fps' : 'resolution';
+}
 
 /** Applies a camera command to a local controller. Stream-level commands are left to the caller. */
 export async function runLocalCameraCommand(controller: CameraController, command: CameraCommand): Promise<boolean> {
   switch (command.name) {
     case 'setMode': {
-      const current = controller.store.get().requested;
-      const fpsOnly = current.width === command.width && current.height === command.height && current.fps !== command.fps;
-      await controller.setMode({ width: command.width, height: command.height, fps: command.fps }, fpsOnly ? 'fps' : 'resolution');
+      const mode = { width: command.width, height: command.height, fps: command.fps };
+      await controller.setMode(mode, modePriority(controller.store.get().requested, mode));
       return true;
     }
     case 'selectDevice':

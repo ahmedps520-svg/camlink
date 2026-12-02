@@ -58,9 +58,9 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
 
   /** Once paired, switch from the quick scanning format to the format chosen for streaming. */
   const enterStreamMode = useCallback(async () => {
-    const mode = chooseStreamMode(camera.store.get());
-    log.info(`stream format ${mode.width}×${mode.height}@${mode.fps}`);
-    await camera.setMode(mode, 'resolution');
+    const { mode, priority } = chooseStreamMode(camera.store.get());
+    log.info(`stream format ${mode.width}×${mode.height}@${mode.fps}, ${priority} first`);
+    await camera.setMode(mode, priority);
   }, [camera]);
 
   const join = useCallback(

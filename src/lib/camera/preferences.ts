@@ -2,14 +2,29 @@ import type { CameraState, CaptureMode } from './controller';
 
 const KEY = 'camlink.camera.mode';
 
-/** The format the user last chose explicitly (on the phone or from the monitor). */
-export function loadPreferredMode(): CaptureMode | null {
+/** Which half of a format wins when the camera cannot deliver both. */
+export type ModePriority = 'resolution' | 'fps';
+
+export interface PreferredMode {
+  mode: CaptureMode;
+  priority: ModePriority;
+}
+
+/**
+ * The format the user last chose explicitly (on the phone or from the monitor),
+ * together with what they were choosing: picking "60 fps" means the frame rate
+ * matters more than the size, and that has to survive a restart too.
+ */
+export function loadPreferredMode(): PreferredMode | null {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CaptureMode>;
+    const parsed = JSON.parse(raw) as Partial<CaptureMode & { priority: ModePriority }>;
     if (typeof parsed.width === 'number' && typeof parsed.height === 'number' && typeof parsed.fps === 'number') {
-      return { width: parsed.width, height: parsed.height, fps: parsed.fps };
+      return {
+        mode: { width: parsed.width, height: parsed.height, fps: parsed.fps },
+        priority: parsed.priority === 'fps' ? 'fps' : 'resolution',
+      };
     }
   } catch {
     /* fall through */
@@ -17,9 +32,9 @@ export function loadPreferredMode(): CaptureMode | null {
   return null;
 }
 
-export function savePreferredMode(mode: CaptureMode): void {
+export function savePreferredMode(mode: CaptureMode, priority: ModePriority = 'resolution'): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(mode));
+    localStorage.setItem(KEY, JSON.stringify({ ...mode, priority }));
   } catch {
     /* storage unavailable */
   }
@@ -41,6 +56,6 @@ export function defaultStreamMode(cam: Pick<CameraState, 'resolutions' | 'frameR
   return { width, height, fps };
 }
 
-export function chooseStreamMode(cam: Pick<CameraState, 'resolutions' | 'frameRates'>): CaptureMode {
-  return loadPreferredMode() ?? defaultStreamMode(cam);
+export function chooseStreamMode(cam: Pick<CameraState, 'resolutions' | 'frameRates'>): PreferredMode {
+  return loadPreferredMode() ?? { mode: defaultStreamMode(cam), priority: 'resolution' };
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAutoHide, useWakeLock } from '../../app/hooks';
 import type { CameraController, CameraState } from '../../lib/camera/controller';
-import { localCameraCaps, runLocalCameraCommand } from '../../lib/camera/localCommands';
+import { localCameraCaps, modePriority, runLocalCameraCommand } from '../../lib/camera/localCommands';
 import { savePreferredMode } from '../../lib/camera/preferences';
 import { lockOrientation, unlockOrientation } from '../../lib/platform/orientation';
 import type { CameraLinkState, CameraSession } from '../../lib/rtc/cameraSession';
@@ -119,8 +119,11 @@ export function StreamView({ camera, session, cam, link, onGuide, onExit }: Prop
       else if (command.name === 'setBitrateMode') session.updateSettings({ bitrateMode: command.mode as BitrateMode });
       else if (command.name === 'setPriority') session.updateSettings({ priority: command.priority });
       else {
+        // Work out what the user was choosing before the camera state changes underneath.
+        const mode = command.name === 'setMode' ? { width: command.width, height: command.height, fps: command.fps } : null;
+        const priority = mode ? modePriority(camera.store.get().requested, mode) : 'resolution';
         await runLocalCameraCommand(camera, command);
-        if (command.name === 'setMode') savePreferredMode({ width: command.width, height: command.height, fps: command.fps });
+        if (mode) savePreferredMode(mode, priority);
       }
     },
     [camera, session],

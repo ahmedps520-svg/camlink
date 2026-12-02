@@ -199,8 +199,9 @@ export function CameraControls({ caps, telemetry, onCommand, captureOnly }: Prop
       })}
       {caps.unavailable.length > 0 && (
         <p className="mt-2 text-[11px] leading-relaxed text-fg-3">
-          Not offered by this camera in this browser: {caps.unavailable.join(', ')}. Safari on iPhone exposes zoom,
-          torch and white-balance lock only; manual focus, exposure and ISO are not available to web apps.
+          Not offered by this camera in this browser: {caps.unavailable.join(', ')}. Browsers decide which camera
+          controls web apps get. Safari on iPhone offers zoom, torch and white-balance lock; manual focus, exposure
+          and ISO are not available there.
         </p>
       )}
 
