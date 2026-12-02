@@ -4,7 +4,6 @@
   "version": "1.0.0",
   "description": "CAMLINK signaling room relay (Node.js). Forwards end-to-end encrypted signaling frames between two paired devices.",
   "type": "module",
-  "license": "MIT",
   "engines": {
     "node": ">=20"
   },

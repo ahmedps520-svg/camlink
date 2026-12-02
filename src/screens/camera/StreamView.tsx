@@ -243,6 +243,24 @@ export function StreamView({ camera, session, cam, link, onGuide, onExit }: Prop
         </div>
       )}
 
+      {link.suggestion && !standby && !clean && (
+        <div className="absolute inset-x-0 z-20 flex justify-center px-3" style={{ bottom: 'calc(var(--sab) + 84px)' }} data-testid="format-suggestion">
+          <div className="glass flex max-w-[560px] flex-wrap items-center gap-x-3 gap-y-2 rounded-[10px] !border-warn/40 px-3 py-2">
+            <span className="min-w-0 flex-1 text-[12px] leading-snug text-warn">{link.suggestion.text}</span>
+            <Button
+              size="sm"
+              onClick={() => {
+                const mode = link.suggestion!.mode;
+                void camera.setMode(mode, 'resolution');
+                savePreferredMode(mode);
+              }}
+            >
+              Use {resolutionName(link.suggestion.mode.width, link.suggestion.mode.height)}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Controls */}
       <div
         className={cx('absolute inset-x-0 bottom-0 z-20 transition-opacity duration-200', showChrome ? 'opacity-100' : 'pointer-events-none opacity-0')}

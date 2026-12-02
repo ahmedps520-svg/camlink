@@ -90,6 +90,12 @@ export interface CameraLinkState {
   battery: BatteryReading | null;
   /** Addresses this device offered for the direct link (shown in diagnostics to verify Wi-Fi vs Ethernet). */
   localAddresses: string[];
+  /**
+   * Set when this device's encoder has been unable to keep up with the chosen
+   * format for a while. The format is never changed on its own; the user is
+   * offered a smaller one and decides.
+   */
+  suggestion: { text: string; mode: CaptureMode } | null;
 }
 
 const SETTINGS_KEY = 'camlink.stream';
@@ -100,6 +106,8 @@ const OFFER_TIMEOUT_MS = 10_000;
 const MONITOR_SILENCE_MS = 3_500;
 const RECOVER_REQUEST_INTERVAL_MS = 6_000;
 const ENCODER_STALL_MS = 7_000;
+/** How long the encoder must fall clearly short before a smaller format is suggested. */
+const ENCODER_SHORTFALL_MS = 8_000;
 /** Mode used when a larger one turns out to be more than the device's encoder can handle. */
 const SAFE_MODE: CaptureMode = { width: 1920, height: 1080, fps: 30 };
 
@@ -161,6 +169,7 @@ export class CameraSession {
   private lastFramesEncoded: number | null = null;
   private lastEncodeProgressAt = 0;
   private lastModeChangeAt = 0;
+  private shortfallSince = 0;
   private disconnectedSince = 0;
   private appliedCodecFamily: CodecFamily | null = null;
   private stopBattery: (() => void) | null = null;
@@ -193,6 +202,7 @@ export class CameraSession {
       sessionExpiresAt: null,
       battery: null,
       localAddresses: [],
+      suggestion: null,
     });
 
     this.unsubscribers.push(
@@ -469,6 +479,7 @@ export class CameraSession {
       problem: null,
       sessionExpiresAt: null,
       localAddresses: [],
+      suggestion: null,
     });
     if (notice) this.flashNotice(notice);
   }
@@ -1059,6 +1070,7 @@ export class CameraSession {
    */
   private watchEncoder(stats: SenderSample, now: number): void {
     const cam = this.camera.store.get();
+    this.watchShortfall(stats, now);
     if (stats.framesEncoded != null) {
       if (this.lastFramesEncoded == null || stats.framesEncoded > this.lastFramesEncoded) this.lastEncodeProgressAt = now;
       this.lastFramesEncoded = stats.framesEncoded;
@@ -1083,6 +1095,44 @@ export class CameraSession {
       this.lastRecoverRequest = 0;
       this.requestRecovery('encoder stalled');
     }
+  }
+
+  /**
+   * A format the encoder cannot sustain shows up as far fewer frames sent than
+   * captured, with the cause reported as the encoder rather than the network.
+   * When that lasts, offer the next size down. Nothing changes unless the user accepts.
+   */
+  private watchShortfall(stats: SenderSample, now: number): void {
+    const cam = this.camera.store.get();
+    const captureFps = stats.captureFps ?? cam.actual?.fps ?? null;
+    const pixels = (cam.actual?.width ?? 0) * (cam.actual?.height ?? 0);
+    const short =
+      cam.status === 'live' &&
+      !cam.interrupted &&
+      !cam.busy &&
+      document.visibilityState === 'visible' &&
+      stats.limitation !== 'bandwidth' &&
+      captureFps != null &&
+      captureFps > 5 &&
+      stats.fps != null &&
+      stats.fps < captureFps * 0.6 &&
+      pixels > 1280 * 720 &&
+      now - this.lastModeChangeAt > 4000;
+    if (!short) {
+      this.shortfallSince = 0;
+      if (this.store.get().suggestion) this.store.set({ suggestion: null });
+      return;
+    }
+    if (!this.shortfallSince) this.shortfallSince = now;
+    if (now - this.shortfallSince < ENCODER_SHORTFALL_MS || this.store.get().suggestion) return;
+    const smaller = cam.resolutions.find((r) => r.w * r.h < pixels * 0.75 && Math.abs(r.w / r.h - 16 / 9) < 0.02);
+    if (!smaller) return;
+    this.store.set({
+      suggestion: {
+        text: `This device encodes only ${Math.round(stats.fps!)} of ${Math.round(captureFps!)} fps at ${cam.actual!.width}×${cam.actual!.height}.`,
+        mode: { width: smaller.w, height: smaller.h, fps: cam.requested.fps },
+      },
+    });
   }
 
   // ---------- misc ----------

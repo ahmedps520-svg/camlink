@@ -4,7 +4,6 @@
   "version": "1.0.0",
   "description": "CAMLINK signaling room relay for Cloudflare Workers (Durable Objects, WebSocket hibernation).",
   "type": "module",
-  "license": "MIT",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

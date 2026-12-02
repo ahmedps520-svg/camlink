@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import sharp from 'sharp';
@@ -473,4 +474,250 @@ test('wired input shows a local capture device with the monitoring tools', async
   await monitor.page.getByTestId('tool-disconnect').click();
   await expect(monitor.page.getByTestId('pairing-panel')).toBeVisible();
   expect(monitor.errors).toEqual([]);
+});
+
+// ---------- network fault injection ----------
+
+type Firewall = { block(): void; unblock(): void };
+
+/**
+ * Drops UDP between the two browsers (they talk over this machine's own
+ * addresses), which is exactly what a Wi-Fi dropout looks like to WebRTC:
+ * signaling over TCP keeps working, media and connectivity checks vanish.
+ * Returns null where the firewall cannot be controlled, and the test is skipped.
+ */
+function udpFirewall(): Firewall | null {
+  // Root can call the firewall directly; CI runners get there through passwordless sudo.
+  const isRoot = process.getuid?.() === 0;
+  const run = (tool: string, args: string[]) =>
+    isRoot ? execFileSync(tool, args, { stdio: 'pipe' }) : execFileSync('sudo', ['-n', tool, ...args], { stdio: 'pipe' });
+  const v4: string[] = [];
+  const v6: string[] = [];
+  for (const list of Object.values(networkInterfaces())) {
+    for (const info of list ?? []) (info.family === 'IPv4' ? v4 : v6).push(info.address.split('%')[0]!);
+  }
+  const rules: Array<[string, string[]]> = [
+    ...v4.map((a): [string, string[]] => ['iptables', ['OUTPUT', '-p', 'udp', '-d', a, '-m', 'comment', '--comment', 'camlink-e2e', '-j', 'DROP']]),
+    ...v6.map((a): [string, string[]] => ['ip6tables', ['OUTPUT', '-p', 'udp', '-d', a, '-m', 'comment', '--comment', 'camlink-e2e', '-j', 'DROP']]),
+  ];
+  try {
+    run('iptables', ['-L', 'OUTPUT', '-n']);
+  } catch {
+    return null;
+  }
+  const applied: Array<[string, string[]]> = [];
+  return {
+    block() {
+      for (const [tool, rule] of rules) {
+        try {
+          run(tool, ['-I', ...rule]);
+          applied.push([tool, rule]);
+        } catch {
+          /* ip6tables may be missing; IPv4 is what matters here */
+        }
+      }
+    },
+    unblock() {
+      for (const [tool, rule] of applied.splice(0)) {
+        try {
+          run(tool, ['-D', ...rule]);
+        } catch {
+          /* already removed */
+        }
+      }
+    },
+  };
+}
+
+test('a network dropout is detected, reported, and healed without re-pairing', async () => {
+  const firewall = udpFirewall();
+  test.skip(firewall === null, 'needs permission to add firewall rules');
+
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  const url = await pairingUrl(monitor.page);
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(monitor.page);
+  const live = monitor.page.getByTestId('monitor-live');
+
+  firewall!.block();
+  try {
+    // The monitor notices on its own and says so, instead of showing a frozen picture as if it were live.
+    await expect(live).toHaveAttribute('data-phase', 'reconnecting', { timeout: 30_000 });
+    await expect(monitor.page.getByTestId('overlay-reconnecting')).toContainText('Signal lost');
+    await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'reconnecting', { timeout: 30_000 });
+    // Stay down long enough that a plain wait would not recover: restarts must be attempted and fail.
+    await monitor.page.waitForTimeout(6000);
+    await expect(live).toHaveAttribute('data-phase', 'reconnecting');
+  } finally {
+    firewall!.unblock();
+  }
+
+  // The network is back. No user action: the same session comes back with moving pictures.
+  await expect(live).toHaveAttribute('data-phase', 'live', { timeout: 60_000 });
+  await expect(live).toHaveAttribute('data-has-video', 'true', { timeout: 30_000 });
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live', { timeout: 30_000 });
+  await expect(monitor.page.getByTestId('overlay-reconnecting')).toHaveCount(0);
+  const t0 = (await videoState(monitor.page)).time;
+  await monitor.page.waitForTimeout(1500);
+  expect((await videoState(monitor.page)).time).toBeGreaterThan(t0);
+  await expect(monitor.page.getByTestId('pairing-panel')).toHaveCount(0);
+});
+
+test('pairing codes rotate, and a rotated-out code no longer works', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  // Let the monitor's clock be moved, so three minutes pass in a moment.
+  await monitor.page.clock.install();
+  await monitor.page.reload();
+  const first = await pairingUrl(monitor.page);
+  await expect(monitor.page.getByTestId('pairing-countdown')).toHaveText(/0[23]:\d\d/);
+
+  // Just before expiry the code is replaced by a new one.
+  await monitor.page.clock.fastForward(170_000);
+  await expect.poll(() => monitor.page.getByTestId('pairing-url').inputValue(), { timeout: 20_000 }).not.toBe(first);
+  const second = await pairingUrl(monitor.page);
+  // After a short grace period the monitor stops listening for the old code altogether.
+  await monitor.page.clock.fastForward(25_000);
+
+  const camera = await openCamera(cameraBrowser, first);
+  await enableCamera(camera.page);
+  await expect(camera.page.getByTestId('join-failure')).toBeVisible({ timeout: 60_000 });
+  await expect(camera.page.getByTestId('join-failure')).toContainText(/did not answer|expired/);
+  await expect(monitor.page.getByTestId('pairing-panel')).toBeVisible();
+
+  // The code currently on screen works.
+  await camera.page.getByRole('button', { name: 'Scan again' }).click();
+  await camera.page.getByTestId('paste-open').click();
+  await camera.page.getByTestId('paste-input').fill(second);
+  await camera.page.getByTestId('paste-submit').click();
+  await expectLive(monitor.page);
+});
+
+test('the monitor says why the picture stopped when the camera app goes to the background', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  const monitor = await openMonitor(monitorBrowser);
+  const url = await pairingUrl(monitor.page);
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(monitor.page);
+
+  // What iOS does when the user leaves the app: the page becomes hidden.
+  const setVisibility = (state: 'hidden' | 'visible') =>
+    camera.page.evaluate((value) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => value === 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+
+  await setVisibility('hidden');
+  await expect(monitor.page.getByTestId('overlay-paused')).toContainText('in the background on the iPhone', { timeout: 15_000 });
+  await expect(monitor.page.getByTestId('alert-banner')).toContainText('background');
+
+  await setVisibility('visible');
+  await expect(monitor.page.getByTestId('overlay-paused')).toHaveCount(0, { timeout: 15_000 });
+  await expect(monitor.page.getByTestId('monitor-live')).toHaveAttribute('data-phase', 'live');
+});
+
+test('unreachable signaling is reported instead of waiting forever', async () => {
+  const browser = await launch();
+  const context = await browser.newContext({ viewport: { width: 1180, height: 820 } });
+  // Nothing listens on this port.
+  await context.addInitScript(() => localStorage.setItem('camlink.relays', 'relay:ws://127.0.0.1:9'));
+  const page = await context.newPage();
+  await page.goto(`${site.url}#/monitor`);
+  await expect(page.getByTestId('relay-status')).toContainText('0/1 relays online');
+  await expect(page.getByTestId('pairing-panel')).toContainText('No signaling relay is reachable', { timeout: 20_000 });
+
+  // A camera given that code learns the same thing, quickly and in plain words.
+  const link = await page.getByTestId('pairing-url').inputValue();
+  const cameraBrowser = await launch();
+  const camera = await openCamera(cameraBrowser, link);
+  await enableCamera(camera.page);
+  await expect(camera.page.getByTestId('join-failure')).toContainText('No signaling relay is reachable', { timeout: 60_000 });
+
+  // Settings can put it right: back to the working relay, pairing restarts by itself.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Signaling relays').fill(`relay:${relay.url}`);
+  await page.getByRole('button', { name: 'Save and restart pairing' }).click();
+  await expect(page.getByTestId('relay-status')).toContainText('1/1 relays online', { timeout: 20_000 });
+});
+
+test('pinch and double-tap zoom work on a touch screen without touching the stream', async () => {
+  const monitorBrowser = await launch();
+  const cameraBrowser = await launch();
+  // A tablet-like context: touch input, no mouse.
+  const context = await monitorBrowser.newContext({ viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true });
+  await context.addInitScript((config) => localStorage.setItem('camlink.relays', config), `relay:${relay.url}`);
+  const page = await context.newPage();
+  await page.goto(`${site.url}#/monitor`);
+  const url = await pairingUrl(page);
+  const camera = await openCamera(cameraBrowser, url);
+  await enableCamera(camera.page);
+  await expectLive(page);
+  const sizeBefore = await videoState(page);
+
+  const box = (await page.getByTestId('viewer').boundingBox())!;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  const cdp = await context.newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: Array<[number, number]>) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+
+  // Two fingers moving apart.
+  await touch('touchStart', [[cx - 40, cy], [cx + 40, cy]]);
+  for (let spread = 60; spread <= 200; spread += 20) await touch('touchMove', [[cx - spread, cy], [cx + spread, cy]]);
+  await touch('touchEnd', []);
+  await expect(page.getByTestId('zoom-badge')).toContainText(/[3-9]\.\d×|10\.0×/);
+  const zoomed = (await page.getByTestId('monitor-video').boundingBox())!;
+  expect(zoomed.width).toBeGreaterThan(box.width * 2);
+
+  // One finger drags the magnified picture.
+  await touch('touchStart', [[cx, cy]]);
+  for (let dx = 20; dx <= 160; dx += 20) await touch('touchMove', [[cx + dx, cy]]);
+  await touch('touchEnd', []);
+  expect((await page.getByTestId('monitor-video').boundingBox())!.x).toBeGreaterThan(zoomed.x + 100);
+
+  // Double tap returns to the full picture; a second double tap punches in.
+  await page.touchscreen.tap(cx, cy);
+  await page.touchscreen.tap(cx, cy);
+  await expect(page.getByTestId('zoom-badge')).toHaveCount(0);
+  await page.waitForTimeout(450);
+  await page.touchscreen.tap(cx - 150, cy - 80);
+  await page.touchscreen.tap(cx - 150, cy - 80);
+  await expect(page.getByTestId('zoom-badge')).toContainText('2.5×');
+
+  // Magnifying the view changed nothing about what is received.
+  const sizeAfter = await videoState(page);
+  expect([sizeAfter.width, sizeAfter.height]).toEqual([sizeBefore.width, sizeBefore.height]);
+  await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live');
+});
+
+test('camera problems are explained: permission refused, and no camera at all', async () => {
+  // Headless Chromium cannot show a permission prompt to refuse, so the refusal itself is
+  // reproduced: getUserMedia rejects exactly as it does when the user taps "Don't Allow".
+  const refusing = await chromium.launch({ args: WEBRTC_FLAGS });
+  browsers.push(refusing);
+  const context = await refusing.newContext({ viewport: { width: 390, height: 844 } });
+  await context.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+  });
+  const denied = await context.newPage();
+  await denied.goto(`${site.url}#/camera`);
+  await denied.getByTestId('enable-camera').click();
+  await expect(denied.getByTestId('camera-error')).toContainText('Camera access is blocked');
+  await expect(denied.getByTestId('camera-error')).toContainText('Website Settings');
+  await expect(denied.getByTestId('enable-camera')).toHaveText('Try again');
+
+  // A machine with no capture device at all: the browser's own, unmodified answer.
+  const bare = await chromium.launch();
+  browsers.push(bare);
+  const none = await (await bare.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await none.goto(`${site.url}#/camera`);
+  await none.getByTestId('enable-camera').click();
+  await expect(none.getByTestId('camera-error')).toContainText('No camera found');
 });
