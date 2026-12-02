@@ -481,30 +481,40 @@ test('wired input shows a local capture device with the monitoring tools', async
 type Firewall = { block(): void; unblock(): void };
 
 /**
- * Drops UDP between the two browsers (they talk over this machine's own
- * addresses), which is exactly what a Wi-Fi dropout looks like to WebRTC:
- * signaling over TCP keeps working, media and connectivity checks vanish.
+ * Cuts every network path between the two browsers, the way a Wi-Fi dropout
+ * does: all UDP and TCP between this machine's own addresses is dropped, except
+ * the two service ports (the site and the signaling relay), which must keep
+ * working because signaling normally rides a different path than media.
+ * TCP has to be cut as well: WebRTC quietly moves to a TCP candidate when UDP
+ * alone disappears, and then there is no outage to recover from.
  * Returns null where the firewall cannot be controlled, and the test is skipped.
  */
-function udpFirewall(): Firewall | null {
+function linkFirewall(keepTcpPorts: number[]): Firewall | null {
   // Root can call the firewall directly; CI runners get there through passwordless sudo.
   const isRoot = process.getuid?.() === 0;
   const run = (tool: string, args: string[]) =>
     isRoot ? execFileSync(tool, args, { stdio: 'pipe' }) : execFileSync('sudo', ['-n', tool, ...args], { stdio: 'pipe' });
-  const v4: string[] = [];
-  const v6: string[] = [];
-  for (const list of Object.values(networkInterfaces())) {
-    for (const info of list ?? []) (info.family === 'IPv4' ? v4 : v6).push(info.address.split('%')[0]!);
-  }
-  const rules: Array<[string, string[]]> = [
-    ...v4.map((a): [string, string[]] => ['iptables', ['OUTPUT', '-p', 'udp', '-d', a, '-m', 'comment', '--comment', 'camlink-e2e', '-j', 'DROP']]),
-    ...v6.map((a): [string, string[]] => ['ip6tables', ['OUTPUT', '-p', 'udp', '-d', a, '-m', 'comment', '--comment', 'camlink-e2e', '-j', 'DROP']]),
-  ];
   try {
     run('iptables', ['-L', 'OUTPUT', '-n']);
   } catch {
     return null;
   }
+
+  const v4: string[] = [];
+  const v6: string[] = [];
+  for (const list of Object.values(networkInterfaces())) {
+    for (const info of list ?? []) (info.family === 'IPv4' ? v4 : v6).push(info.address.split('%')[0]!);
+  }
+  const tag = ['-m', 'comment', '--comment', 'camlink-e2e'];
+  const rulesFor = (tool: string, addresses: string[]): Array<[string, string[]]> => [
+    ...addresses.flatMap((address): Array<[string, string[]]> => [
+      [tool, ['OUTPUT', '-p', 'udp', '-d', address, ...tag, '-j', 'DROP']],
+      [tool, ['OUTPUT', '-p', 'tcp', '-d', address, ...tag, '-j', 'DROP']],
+    ]),
+    // Inserted last, so it sits on top of the chain: traffic to or from the service ports passes.
+    [tool, ['OUTPUT', '-p', 'tcp', '-m', 'multiport', '--ports', keepTcpPorts.join(','), ...tag, '-j', 'ACCEPT']],
+  ];
+  const rules = [...rulesFor('iptables', v4), ...rulesFor('ip6tables', v6)];
   const applied: Array<[string, string[]]> = [];
   return {
     block() {
@@ -513,12 +523,12 @@ function udpFirewall(): Firewall | null {
           run(tool, ['-I', ...rule]);
           applied.push([tool, rule]);
         } catch {
-          /* ip6tables may be missing; IPv4 is what matters here */
+          /* ip6tables may be unavailable; the IPv4 rules are the ones that matter */
         }
       }
     },
     unblock() {
-      for (const [tool, rule] of applied.splice(0)) {
+      for (const [tool, rule] of applied.splice(0).reverse()) {
         try {
           run(tool, ['-D', ...rule]);
         } catch {
@@ -530,7 +540,7 @@ function udpFirewall(): Firewall | null {
 }
 
 test('a network dropout is detected, reported, and healed without re-pairing', async () => {
-  const firewall = udpFirewall();
+  const firewall = linkFirewall([Number(new URL(site.url).port), Number(new URL(relay.url).port)]);
   test.skip(firewall === null, 'needs permission to add firewall rules');
 
   const monitorBrowser = await launch();
@@ -551,6 +561,10 @@ test('a network dropout is detected, reported, and healed without re-pairing', a
     // Stay down long enough that a plain wait would not recover: restarts must be attempted and fail.
     await monitor.page.waitForTimeout(6000);
     await expect(live).toHaveAttribute('data-phase', 'reconnecting');
+    // Signaling is untouched, which is what lets the two sides negotiate their way back.
+    await monitor.page.getByRole('button', { name: 'Diagnostics' }).click();
+    await expect(monitor.page.getByTestId('diagnostics-sheet')).toContainText('online');
+    await monitor.page.getByRole('button', { name: 'Close', exact: true }).click();
   } finally {
     firewall!.unblock();
   }
