@@ -174,6 +174,8 @@ export class CameraSession {
   private shortfallSince = 0;
   private disconnectedSince = 0;
   private appliedCodecFamily: CodecFamily | null = null;
+  /** The streaming format about to be applied, when the camera is still in its scanning format. */
+  private plannedMode: CaptureMode | null = null;
   private stopBattery: (() => void) | null = null;
   private readonly unsubscribers: Array<() => void> = [];
   private disposed = false;
@@ -247,6 +249,28 @@ export class CameraSession {
 
   hasSession(): boolean {
     return this.session !== null;
+  }
+
+  /**
+   * Tells the session which format streaming will use, before pairing. The
+   * codec is chosen when the connection is negotiated, and at that moment the
+   * camera is still in its small scanning format; without this, a 4K stream
+   * would be negotiated with the codec meant for 720p.
+   */
+  setPlannedMode(mode: CaptureMode): void {
+    this.plannedMode = mode;
+  }
+
+  /** Codec families this device would like to send with, best first, for the format in use or planned. */
+  private codecPreference(): CodecFamily[] {
+    const mode = this.plannedMode ?? this.camera.store.get().requested;
+    return cameraCodecPreference(this.store.get().settings.codec, Math.max(mode.width, mode.height));
+  }
+
+  /** The family that would actually be negotiated: the first preference the monitor can also decode. */
+  private wantedCodecFamily(): CodecFamily | null {
+    const monitor = this.store.get().monitorCodecs;
+    return this.codecPreference().find((family) => monitor.length === 0 || monitor.includes(family)) ?? null;
   }
 
   // ---------- joining ----------
@@ -512,11 +536,7 @@ export class CameraSession {
   private sendReady(reason: ReadyMessage['reason']): void {
     const channel = this.channel;
     if (!channel || this.disposed) return;
-    const mode = this.camera.store.get().requested;
-    const message: ReadyMessage = {
-      reason,
-      codecs: cameraCodecPreference(this.store.get().settings.codec, Math.max(mode.width, mode.height)),
-    };
+    const message: ReadyMessage = { reason, codecs: this.codecPreference() };
     this.lastRecoverRequest = Date.now();
     if (this.offerTimer) clearTimeout(this.offerTimer);
     channel.send('ready', message).then(
@@ -870,10 +890,29 @@ export class CameraSession {
     if (key !== this.lastCaptureKey) {
       this.lastCaptureKey = key;
       this.lastModeChangeAt = Date.now();
+      // The camera now reflects the format that was planned.
+      if (this.plannedMode && this.plannedMode.width === requested.width && this.plannedMode.height === requested.height) {
+        this.plannedMode = null;
+      }
       // A different frame size or rate needs a different bitrate ceiling.
       void this.queue.run(() => this.applySenderParameters());
+      this.followFormatWithCodec();
     }
     this.scheduleCaps();
+  }
+
+  /**
+   * On "Auto" the codec follows the format: H.264 up to 1080p, HEVC above it.
+   * Crossing that line mid-session means negotiating again, which interrupts
+   * the picture for about a second. Nothing happens if the codec would not change.
+   */
+  private followFormatWithCodec(): void {
+    if (!this.session || !this.pc || this.plannedMode || this.store.get().settings.codec !== 'auto') return;
+    const wanted = this.wantedCodecFamily();
+    if (!wanted || !this.appliedCodecFamily || wanted === this.appliedCodecFamily) return;
+    log.info(`format now calls for ${wanted} instead of ${this.appliedCodecFamily}; renegotiating`);
+    this.lastRecoverRequest = 0;
+    this.sendReady('codec');
   }
 
   private readonly onVisibility = () => {

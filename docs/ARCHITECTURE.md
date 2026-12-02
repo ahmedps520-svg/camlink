@@ -159,7 +159,7 @@ The bitrate ceiling is a budget of about 0.26 bit per pixel per frame for H.264 
 
 It is a ceiling. Congestion control still lowers the rate when the network cannot carry it, and the app reports that.
 
-Changing resolution, frame rate or lens uses `applyConstraints` and `replaceTrack`, so the connection is not renegotiated. Changing the codec does renegotiate.
+Changing resolution, frame rate or lens uses `applyConstraints` and `replaceTrack`, so the connection is not renegotiated. Changing the codec does renegotiate, which interrupts the picture for about a second. On "Auto" the codec follows the format (H.264 up to 1080p, HEVC above it), so moving across that line renegotiates once. The streaming format is decided before pairing, so a session normally starts on the right codec.
 
 ### Control channel
 

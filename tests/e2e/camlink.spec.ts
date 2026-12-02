@@ -344,6 +344,21 @@ test('monitoring tools, remote camera control, recording, disconnect and re-pair
   await expect(page.getByTestId('hud-res')).toContainText('640×480', { timeout: 20_000 });
   await expect(camera.page.getByTestId('stream-view')).toHaveAttribute('data-phase', 'live');
 
+  // --- codec: chosen on the monitor, renegotiated, and the HUD shows what is really decoded ---
+  await expect(page.getByTestId('hud-codec')).toContainText('H.264');
+  await wake(page);
+  await page.getByTestId('tool-remote').click();
+  await remote.getByRole('radiogroup', { name: 'Codec' }).getByRole('radio', { name: 'VP9' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByTestId('hud-codec')).toContainText('VP9', { timeout: 30_000 });
+  await expectLive(page);
+  await wake(page);
+  await page.getByTestId('tool-remote').click();
+  await remote.getByRole('radiogroup', { name: 'Codec' }).getByRole('radio', { name: 'Auto' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByTestId('hud-codec')).toContainText('H.264', { timeout: 30_000 });
+  await expectLive(page);
+
   // --- recording: a real file comes out, and the camera shows a tally while it runs ---
   await wake(page);
   await page.getByTestId('tool-record').click();

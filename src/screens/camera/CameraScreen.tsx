@@ -65,11 +65,13 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
 
   const join = useCallback(
     async (text: string) => {
+      // The codec is negotiated during pairing, so the session must know the streaming format first.
+      session.setPlannedMode(chooseStreamMode(camera.store.get()).mode);
       const ok = await session.join(text);
       if (ok) await enterStreamMode();
       return ok;
     },
-    [session, enterStreamMode],
+    [camera, session, enterStreamMode],
   );
 
   const start = useCallback(async () => {
@@ -86,8 +88,9 @@ function CameraFlow({ camera, session, token }: Parts & { token: string | null }
     setHasToken(false);
     if (scanned) {
       await join(scanned);
-    } else if (await session.tryResume()) {
-      await enterStreamMode();
+    } else {
+      session.setPlannedMode(chooseStreamMode(camera.store.get()).mode);
+      if (await session.tryResume()) await enterStreamMode();
     }
   }, [camera, session, join, enterStreamMode]);
 
